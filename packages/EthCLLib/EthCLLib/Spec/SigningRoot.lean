@@ -32,6 +32,14 @@ hasher. The spec's `Root` is `Vector UInt8 32`, so this is its `hash_tree_root`.
 by the shuffle / seed derivation. -/
 @[inline] def sha [HasherTag] (b : ByteArray) : ByteArray := Hasher.hash (H := HasherTag.H) b
 
+/-- Every `sha` digest is 32 bytes, under either hasher selector. A body that
+reads digest byte `i` with `i < 32` discharges the bound from this fact.
+`HasherTag.shaSize` holds the proof; `sha` and the field name the same
+`Hasher.hash` call, because `instHasherOfTag` unfolds to the selector's
+`hasher` field. -/
+theorem sha_size [HasherTag] (b : ByteArray) : (sha b).size = 32 :=
+  HasherTag.shaSize b
+
 /-- `ForkData = {current_version, genesis_validators_root}`; framework-internal,
 hashed by `computeForkDataRoot`. -/
 structure ForkData where
@@ -52,11 +60,18 @@ def computeForkDataRoot [HasherTag] (currentVersion : Vector UInt8 4)
   htr { currentVersion, genesisValidatorsRoot : ForkData }
 
 /-- `compute_domain` = `domain_type ‖ compute_fork_data_root(fork_version, gvr)[:28]`
-(32 bytes; `domain_type` is the 4-byte `DOMAIN_*` tag). -/
+(32 bytes; `domain_type` is the 4-byte `DOMAIN_*` tag).
+
+The fork-data-root read is proof-carrying: `i : Fin 32` gives `i.val < 32`, so
+`i.val - 4 < 32` and `omega` closes the bound. The `domainType` read stays total by
+design (`get!`). `getDomain` passes its own `domainType` parameter through, so no
+caller-side length bound is decidable where the call elaborates. Every value that
+reaches it is a 4-byte `Const.domain*` constant, so the read is in range. -/
 def computeDomain [HasherTag] (domainType : ByteArray) (forkVersion : Vector UInt8 4)
     (genesisValidatorsRoot : Vector UInt8 32) : Vector UInt8 32 :=
   let fdr := computeForkDataRoot forkVersion genesisValidatorsRoot
-  Vector.ofFn (fun i : Fin 32 => if i.val < 4 then domainType.get! i.val else vget fdr (i.val - 4))
+  Vector.ofFn (fun i : Fin 32 =>
+    if i.val < 4 then domainType.get! i.val else fdr[i.val - 4]'(by omega))
 
 /-- `compute_signing_root(obj, domain)` = `htr(SigningData{htr(obj), domain})`. -/
 def computeSigningRoot [HasherTag] {T : Type} [SSZRepr T] (obj : T)
