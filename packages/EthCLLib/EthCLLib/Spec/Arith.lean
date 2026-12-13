@@ -17,11 +17,11 @@ forms are the `Max` / `Min` instances and `CLUint64.saturatingSub`.
 through `UIntToBytes`, removing the 4-versus-8-byte serialization bug class by
 never letting the author pick the width by hand.
 
-The collection helpers (`sszDrop`, `vget`, `bitGet` / `bitSet`) are total. A bit write
+The collection helpers (`sszDrop`, `bitGet` / `bitSet`) are total. A bit write
 past the end changes nothing, and an out-of-range read returns the default. Use them
 only at a position the caller already knows is in range, such as a fixed byte offset.
-`vecSliceEq` takes its slice bounds as proofs, so its reads are proof-carrying.
-A read where the pyspec can raise `IndexError` goes through the size-aware
+`vget` and `vecSliceEq` take their bounds as proofs, so their reads cannot leave
+the vector. A read where the pyspec can raise `IndexError` goes through the size-aware
 `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
@@ -140,9 +140,12 @@ def le2 (b : ByteArray) (off : Nat) : Nat := (b.get! off).toNat + (b.get! (off +
 
 /-! ## Collections (total) -/
 
-/-- Read a `Vector` element by `Nat` index; the default past the end. -/
-@[inline] def vget {α : Type} [Inhabited α] {n : Nat} (v : Vector α n) (i : Nat) : α :=
-  v.toArray[i]!
+/-- Read a `Vector` element by `Nat` index the caller bounds: `h` carries `i < n`, so
+the read cannot leave the vector and takes no default. The proof-carrying form of the
+old total read (`v.toArray[i]!` with an `Inhabited` default past the end): a read that
+is in range today reads the same element. -/
+@[inline] def vget {α : Type} {n : Nat} (v : Vector α n) (i : Nat) (h : i < n) : α :=
+  v[i]'h
 
 /-- Whether the `len`-long slice of `a` at offset `aOff` equals the slice of `b` at offset
 `bOff`, element by element. Names the fixed-window byte comparison the withdrawal-credential /
@@ -161,9 +164,9 @@ with `ha` / `hb` into each read's bound. -/
   (List.finRange len).all (fun k => a[aOff + k.val]'(by omega) == b[bOff + k.val]'(by omega))
 
 /-- Shift a ring-window down by `shift` and refill the tail. The first `keep` slots copy `v`
-read forward by `shift` (`vget`, defaulting past the end); the remaining `m - keep` slots come
-from `fill` keyed by the tail offset `j - keep`. Names the "shift the window down by
-`SLOTS_PER_EPOCH` and pad" step the ePBS rolling windows repeat
+read forward by `shift` (a total read that defaults past the end); the remaining `m - keep`
+slots come from `fill` keyed by the tail offset `j - keep`. Names the "shift the window
+down by `SLOTS_PER_EPOCH` and pad" step the ePBS rolling windows repeat
 (`process_builder_pending_payments`, `process_ptc_window`), so the threshold and the shift
 offset are written once. The output length matches the source, so it drops straight into the
 `Vector`-typed field it updates. The pad shape is the caller's: a constant (`fun _ => empty`)
@@ -171,7 +174,7 @@ or an index-keyed refill (`fun k => fresh[k]!`). -/
 @[inline] def shiftWindow {α : Type} [Inhabited α] {m : Nat}
     (v : Vector α m) (shift keep : Nat) (fill : Nat → α) : Vector α m :=
   Vector.ofFn (fun j : Fin m =>
-    if j.val < keep then vget v (j.val + shift) else fill (j.val - keep))
+    if j.val < keep then v.toArray[j.val + shift]! else fill (j.val - keep))
 
 /-- A `UInt64` taken mod `n` lands in `[0, n)` once read back as a `Nat`, given `n`
 positive and in range. The bound behind `vmodGet`, the proof-carrying read into a

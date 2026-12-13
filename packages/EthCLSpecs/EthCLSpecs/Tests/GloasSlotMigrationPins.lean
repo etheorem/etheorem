@@ -107,7 +107,7 @@ private def pinPtcWindowBelowRangeEndReads : Bool :=
   match (processPtcWindow : PinM Unit).run state0,
       computePtc state0 18446744073709551600, computePtc state0 18446744073709551607 with
   | .ok _ st, .ok first, .ok last =>
-    vget st.ptcWindow 16 == first && vget st.ptcWindow 23 == last
+    vget st.ptcWindow 16 (by decide) == first && vget st.ptcWindow 23 (by decide) == last
   | _, _, _ => false
 example : pinPtcWindowBelowRangeEndReads = true := by native_decide
 
