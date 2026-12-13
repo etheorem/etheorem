@@ -377,7 +377,8 @@ forkdef processPendingDeposits : StateTransition Unit := do
     let (isValidatorExited, isValidatorWithdrawn) :=
       match validatorIndexByPubkey? state deposit.pubkey with
       | some vi =>
-        let validator := state.validators[vi]!
+        -- `vi : Fin state.validators.size` carries the registry bound from the scan.
+        let validator := state.validators[vi]
         (decide (validator.exitEpoch < Const.farFutureEpoch),
           decide (validator.withdrawableEpoch < nextEpoch))
       | none => (false, false)

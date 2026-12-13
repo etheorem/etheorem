@@ -35,6 +35,7 @@ tier1 EthCLSpecs.Heze.verifyExecutionPayloadEnvelope
 tier2 EthCLSpecs.Fulu.decreaseBalance
 tier2 EthCLSpecs.Fulu.increaseBalance
 tier2 EthCLSpecs.Fulu.modBalance
+tier2 EthCLSpecs.Fulu.validatorIndexByPubkey?
 tier2 EthCLSpecs.Gloas.canBuilderCoverBid
 tier2 EthCLSpecs.Gloas.convertBuilderIndexToValidatorIndex
 tier2 EthCLSpecs.Gloas.initializePtcWindow

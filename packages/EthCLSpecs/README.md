@@ -137,16 +137,16 @@ column is the fork's own diff, for scale.
 <!-- proof-coverage:begin -->
 | Fork | Characterized | Touched | Spec functions | Authored |
 | --- | --- | --- | --- | --- |
-| `EthCLSpecs.Fulu` | 3 | 4 | 171 | 171 |
+| `EthCLSpecs.Fulu` | 4 | 5 | 171 | 171 |
 | `EthCLSpecs.Gloas` | 10 | 28 | 223 | 115 |
 | `EthCLSpecs.Heze` | 6 | 19 | 231 | 19 |
-| **Total** | 19 | 51 | 625 | 305 |
+| **Total** | 20 | 52 | 625 | 305 |
 
 | Axiom | Theorems resting on it |
 | --- | --- |
-| `propext` | 140 |
-| `Classical.choice` | 96 |
-| `Quot.sound` | 133 |
+| `propext` | 143 |
+| `Classical.choice` | 99 |
+| `Quot.sound` | 136 |
 | `Lean.ofReduceBool` | 0 |
 | `Lean.trustCompiler` | 0 |
 | `SizzLean.Hasher.sha256Hash_eq_spec` | 0 |

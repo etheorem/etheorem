@@ -88,7 +88,7 @@ forkdef applyPendingDeposit (deposit : PendingDeposit) : StateTransition Unit :=
   match validatorIndexByPubkey? state deposit.pubkey with
   | some vi =>
       -- `ValidatorIndex(validator_pubkeys.index(deposit.pubkey))`: the pyspec's checked cast.
-      let index ← CLUint64.ofNat? vi
+      let index ← CLUint64.ofNat? vi.val
       set (← increaseBalance state index deposit.amount)
   | none    =>
       -- [New in Heze:EIP8365] do not create validators with BLS withdrawal credentials.

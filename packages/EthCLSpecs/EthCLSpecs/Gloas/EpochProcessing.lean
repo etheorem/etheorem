@@ -286,10 +286,11 @@ forkdef processPendingDeposits : StateTransition Unit := do
       match validatorIndexByPubkey? state deposit.pubkey with
       | some vi =>
         -- `state.validators[ValidatorIndex(validator_pubkeys.index(deposit.pubkey))]`: the
-        -- read is in range, because `findIdx?` returned `vi`. The cast is omitted and cannot
-        -- raise. Gloas's registry is a `ProgressiveList` with no SSZ cap, but a Lean array of
-        -- 8-byte entries holds fewer than `2^61` of them, so the position is below `2^64`.
-        let validator := state.validators[vi]!
+        -- read carries its bound, because `vi : Fin state.validators.size` came from the scan.
+        -- The cast is omitted and cannot raise. Gloas's registry is a `ProgressiveList` with
+        -- no SSZ cap, but a Lean array of 8-byte entries holds fewer than `2^61` of them, so
+        -- the position is below `2^64`.
+        let validator := state.validators[vi]
         (decide (validator.exitEpoch < Const.farFutureEpoch),
           decide (validator.withdrawableEpoch < nextEpoch))
       | none => (false, false)

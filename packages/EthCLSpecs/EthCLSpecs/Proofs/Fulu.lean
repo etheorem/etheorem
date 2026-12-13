@@ -1,6 +1,7 @@
 import EthCLSpecs.Proofs.Fulu.Balances
 import EthCLSpecs.Proofs.Fulu.Codec
 import EthCLSpecs.Proofs.Fulu.Committees
+import EthCLSpecs.Proofs.Fulu.Registry
 import EthCLSpecs.Proofs.Fulu.Run
 
 /-!
@@ -26,4 +27,7 @@ Re-exports:
   and `SignedBeaconBlock` at the two shipped presets.
 * `EthCLSpecs.Proofs.Fulu.Committees`: `computeShuffledPermutation` returns one position per
   index, and every position is below the index count.
+* `EthCLSpecs.Proofs.Fulu.Registry`: `validatorIndexByPubkey?` returns the position of the
+  `findIdx?` scan, the first validator with the pubkey, and its result type carries the
+  registry bound.
 -/

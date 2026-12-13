@@ -202,7 +202,7 @@ forkdef processSyncAggregate (agg : SyncAggregate) : StateTransition Unit := do
     syncCommittee.pubkeys.mapM fun pk => do
       match validatorIndexByPubkey? state pk with
       -- `ValidatorIndex(all_pubkeys.index(pubkey))`: the pyspec's checked cast.
-      | some pIdx => CLUint64.ofNat? pIdx
+      | some pIdx => CLUint64.ofNat? pIdx.val
       | none => throw (.notInList "process_sync_aggregate: all_pubkeys.index(pubkey)")
 
   -- Reward participants (and the proposer), penalize non-participants.
