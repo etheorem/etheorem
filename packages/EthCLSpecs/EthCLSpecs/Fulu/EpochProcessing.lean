@@ -169,16 +169,23 @@ increments, the reward numerator, the divisor, and each `+=` are the checked
 worked example). The leak check sits in the unslashed-participating branch, after
 `getBaseReward`, at its pinned position: an eligible set that never enters that
 branch never calls `is_in_inactivity_leak`, so its fault cannot fire where Python
-succeeds. -/
-forkdef getFlagIndexDeltas (state : State) (flagIndex : Nat) :
+succeeds. The flag index is the refined `Fin 3`: every caller passes one of the
+three `PARTICIPATION_FLAG_WEIGHTS` positions, and the refined argument carries
+the bound its weight read needs. -/
+forkdef getFlagIndexDeltas (state : State) (flagIndex : Fin 3) :
     Except StateTransitionError (Array Gwei × Array Gwei) := do
   let n := state.validators.size
   let mut rewards := Array.replicate n (0 : Gwei)
   let mut penalties := Array.replicate n (0 : Gwei)
 
   let prevEpoch := previousEpochOf state
-  let unslashed ← getUnslashedParticipatingIndices state flagIndex prevEpoch
-  let weight := Const.participationFlagWeights[flagIndex]!
+  -- `flagIndex.val`: the pyspec's plain `int` flag index; the refined `Fin 3` carries the
+  -- bound.
+  let unslashed ← getUnslashedParticipatingIndices state flagIndex.val prevEpoch
+  -- The weights list has one entry per flag, three in all, so the refined flag index
+  -- bounds the read.
+  let weight := Const.participationFlagWeights[flagIndex.val]'(by
+    simp [Const.participationFlagWeights])
   let unslashedBalance ← getTotalBalance state unslashed
   let unslashedIncrements ← unslashedBalance / Const.effectiveBalanceIncrementG
   let activeBalance ← getTotalActiveBalance state
@@ -199,7 +206,7 @@ forkdef getFlagIndexDeltas (state : State) (flagIndex : Nat) :
         rewards ← liftErr (setAt rewards vi updatedReward)
     -- `flag_index != TIMELY_HEAD_FLAG_INDEX`: a plain `range` index against the checked
     -- constant, a total value comparison at the pin, so the read is the plain projection.
-    else if flagIndex != Const.timelyHeadFlagIndex.toPlainNat then
+    else if flagIndex.val != Const.timelyHeadFlagIndex.toPlainNat then
       let previousPenalty ← liftErr (getAt penalties vi)
       let penaltyDelta ← baseReward * weight / Const.weightDenominator
       let updatedPenalty ← previousPenalty + penaltyDelta
@@ -239,7 +246,11 @@ forkdef getInactivityPenaltyDeltas (state : State) : Except StateTransitionError
 /-- Apply per-validator `(rewards, penalties)` to balances. `increaseBalance` rejects on a
 `uint64` overflow, so the fold runs in `StateTransition`. Each call casts the position with
 the pyspec's checked `ValidatorIndex(index)` (`fulu/minimal.py:1840-1841`). The delta arrays
-have the registry's length, so their reads are structural. -/
+have the registry's length, so their reads are structural — but that tie lives inside the
+producers, which `Array.replicate` the registry length: the plain `Array` argument carries
+no length, and a refined producer return would reach the frozen `runRewards` serialization
+path (Gloas and Heze build the same `Deltas` blobs from these functions). The two reads keep
+the total form and default past an end no reachable caller passes. -/
 forkdef applyDeltas (rewards penalties : Array Gwei) (state : State) :
     StateTransition State := do
   let mut state := state
@@ -255,7 +266,10 @@ forkdef processRewardsAndPenalties : StateTransition Unit := do
   let state ← get
   if currentEpochOf state == Const.genesisEpoch then pure ()
   else
-    let flagDeltas ← liftErr ((List.range 3).mapM (fun f => getFlagIndexDeltas state f))
+    -- `get_flag_index_deltas(state, flag_index)` for the three flag positions. `List.finRange`
+    -- is `List.range 3` carried as `Fin 3`, the same positions in the same order, so the
+    -- refined flag index threads to the weight read.
+    let flagDeltas ← liftErr ((List.finRange 3).mapM (fun f => getFlagIndexDeltas state f))
     let inactPenalties ← liftErr (getInactivityPenaltyDeltas state)
     let zeros := Array.replicate state.validators.size (0 : Gwei)
 
@@ -274,12 +288,17 @@ even when it also passes them (an `EJECTION_BALANCE` at or above
 forkdef processRegistryUpdates : StateTransition Unit := do
   let currentEpoch := currentEpochOf (← get)
   let activationEpoch ← computeActivationExitEpoch currentEpoch
-  let n := (← get).validators.size
+  -- The registry snapshot the walk reads. The pyspec reads `state.validators[index]` fresh
+  -- each iteration, but every write below goes through the enumerated position of its own
+  -- iteration and only after that position's read (the queue-eligible and activation
+  -- branches `modify idx`; `initiateValidatorExit` writes through `modValidator` at the
+  -- same position), so the snapshot read is the value the fresh registry holds, and the
+  -- loop bound is the read's proof (the `getActiveValidatorIndices` pattern).
+  let validators := (← get).validators.toArray
 
-  for idx in [0 : n] do
+  for h : idx in [0 : validators.size] do
     let state ← get
-    -- `idx` enumerates the registry, which the loop never shrinks, so the read is in range.
-    let validator := state.validators[idx]!
+    let validator := validators[idx]
     -- The two field writes go through the enumerated position, as the pyspec writes
     -- through the `validator` object; only the exit call casts `ValidatorIndex(index)`.
     if isEligibleForActivationQueue validator then
@@ -316,10 +335,13 @@ forkdef processSlashings : StateTransition Unit := do
   -- `EPOCHS_PER_SLASHINGS_VECTOR // 2`: a checked division by the literal `2`, which
   -- never raises, so it binds once before the loop.
   let halfRing ← Const.epochsPerSlashingsVectorC / 2
+  -- The registry snapshot: the loop writes only balances (`decreaseBalance`), so every
+  -- position's snapshot read is the value the fresh registry holds, and the loop bound is
+  -- the read's proof.
+  let validators := state.validators.toArray
   let mut state := state
-  -- `index` enumerates the registry, which the loop never resizes, so the read is in range.
-  for i in [0 : state.validators.size] do
-    let validator := state.validators[i]!
+  for h : i in [0 : validators.size] do
+    let validator := validators[i]
     -- `validator.slashed and epoch + EPOCHS_PER_SLASHINGS_VECTOR // 2 == …`: Python's `and`
     -- short-circuits, so the checked `Epoch` sum forms only for a slashed validator, and
     -- binds inside that branch (`SPEC_ARITHMETIC.md` §4.3).
@@ -427,10 +449,11 @@ forkdef pcLoop (cons : Array PendingConsolidation) (nextEpoch : Epoch) : StateTr
   -- a `.done` one step before exhaustion, so the `exhausted` value is unreachable. A slashed
   -- source `.next`s; an unwithdrawable source `.done`s; a moved balance `.next`s.
   fuelLoop (cons.size + 1) (0 : Nat) (cons.size) fun npc => do
-    if npc ≥ cons.size then return .done npc
+    if h : npc ≥ cons.size then return .done npc
     else
       let state ← get
-      let pc := cons[npc]!
+      -- The guard above bounds the read.
+      let pc := cons[npc]'(by omega)
       -- `pc.sourceIndex` is a data-derived validator index from the queued
       -- consolidation; the source validator and balance reads go through `sszGetIdx`,
       -- so an out-of-range source rejects with `outOfBounds` instead of masking.
@@ -468,10 +491,14 @@ comparison is false. The reset is the checked round-and-cap pair. -/
 forkdef processEffectiveBalanceUpdates : StateTransition Unit := do
   let mut state ← get
 
-  for i in [0 : state.validators.size] do
+  -- The registry snapshot: position `i` is written only by its own iteration, after its
+  -- read (`validators.modify i`), so the snapshot read is the value the fresh registry
+  -- holds, and the loop bound is the read's proof.
+  let validators := state.validators.toArray
+  for h : i in [0 : validators.size] do
     -- `balance = state.balances[index]` comes first (`fulu/minimal.py:1896`), a raising
     -- list read: a `balances` list shorter than the registry raises `IndexError` here.
-    let validator := state.validators[i]!
+    let validator := validators[i]
     let balance ← sszGetIdx state.balances i
     -- Python assigns the three thresholds inside the loop
     -- (`fulu/mainnet.py:1903-1907`), so they form only for a validator that
@@ -581,7 +608,14 @@ forkdef processProposerLookahead : StateTransition Unit := do
   -- forward by one epoch; the last `SLOTS_PER_EPOCH` slots take the fresh proposers.
   set { state with proposerLookahead :=
     (shiftWindow old Const.slotsPerEpoch (Const.minSeedLookahead.toPlainNat * Const.slotsPerEpoch)
-      (fun k => newProposers[k]!)) }
+      -- `shiftWindow` keys the tail by the kept prefix, so the fill's positions run below
+      -- the fresh window's length, one epoch of proposers; there the guard holds and the
+      -- read carries its bound, and past it the arm returns the same `Inhabited` default
+      -- the total read returned. The producer's one-per-slot length is
+      -- `getBeaconProposerIndices_size` (`Proofs/Fulu/EpochProcessing.lean`; the body
+      -- cannot cite it across the import cycle). Stage 11's bounded `shiftWindow` takes
+      -- the bound itself.
+      (fun k => if h : k < newProposers.size then newProposers[k]'h else 0)) }
 
 end
 
