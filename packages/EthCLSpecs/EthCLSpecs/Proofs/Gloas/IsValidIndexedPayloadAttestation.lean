@@ -5,7 +5,7 @@ import SizzLean.Proofs.ProgressiveListMap
 # `EthCLSpecs.Proofs.Gloas.IsValidIndexedPayloadAttestation`: a two-layer characterization
 
 An exact backend-generic characterization of
-`EthCLSpecs.Gloas.isValidIndexedPayloadAttestation` (`Gloas/Operations.lean:614-630`).
+`EthCLSpecs.Gloas.isValidIndexedPayloadAttestation` (`Gloas/Operations.lean:676-706`).
 
 **Layer 1** (`isValidIndexedPayloadAttestation_eq_true_iff_checks`) restates the
 function's `if` / `||` / `!` control flow as a plain conjunction, one conjunct per
@@ -55,47 +55,117 @@ open SizzLean.Proofs (progressiveListMap_getElem!_eq_attachMap)
 /-! ## Layer 1: the literal characterization -/
 
 /-- Exact backend-generic characterization using the function's literal
-`Array.all` validation gates. -/
+`Array.all` validation gates. The body's reads are proof-carrying now: the adjacent
+nondecreasing gate walks the attached range, and the pubkey array reads the registry
+through the range fact the named range test binds (a proof-irrelevant `∃`, invisible in
+use). -/
 theorem isValidIndexedPayloadAttestation_eq_true_iff_checks [Preset] [HasherTag] [CryptoBackend]
     (state : BeaconState) (a : IndexedPayloadAttestation) :
     isValidIndexedPayloadAttestation state a = true ↔
-      let idx := a.attestingIndices.toArray
-      let validators := state.validators
-      idx.size ≠ 0 ∧
-      (Array.range (idx.size - 1)).all
-          (fun i => idx[i]?.getD default ≤ idx[i + 1]?.getD default) = true ∧
-      idx.all (fun i => i.toPlainNat < validators.size) = true ∧
-      blsFastAggregateVerify (idx.map (fun i => (validators[i.toPlainNat]!).pubkey))
-        (computeSigningRoot a.data
-          (getDomain state domainPtcAttester (computeEpochAtSlot a.data.slot)))
-        a.signature = true := by
-  simp [isValidIndexedPayloadAttestation, and_assoc]
+      a.attestingIndices.toArray.size ≠ 0 ∧
+      (Array.range (a.attestingIndices.toArray.size - 1)).attach.all
+          (fun i => a.attestingIndices.toArray[i.1]'(by
+            have h := Array.mem_range.mp i.2
+            omega) ≤ a.attestingIndices.toArray[i.1 + 1]'(by
+            have h := Array.mem_range.mp i.2
+            omega)) = true ∧
+      a.attestingIndices.toArray.all (fun i => i.toPlainNat < state.validators.size) = true ∧
+      ∃ hRange : ∀ i ∈ a.attestingIndices.toArray, i.toPlainNat < state.validators.size,
+        blsFastAggregateVerify
+          (a.attestingIndices.toArray.attach.map
+            (fun i => (state.validators[i.1.toPlainNat]'(hRange i.1 i.2)).pubkey))
+          (computeSigningRoot a.data
+            (getDomain state domainPtcAttester (computeEpochAtSlot a.data.slot)))
+          a.signature = true := by
+  unfold isValidIndexedPayloadAttestation
+  -- `simp only` zeta-reduces the body's `let`s so the two gates are splittable.
+  simp only [Bool.or_eq_true, Bool.not_eq_eq_eq_not, Bool.not_true]
+  split
+  · -- The outer gate failed: `false`, so the right side cannot hold.
+    rename_i hGate
+    exact ⟨fun h => absurd h (by simp), fun h => by
+      rcases hGate with hZero | hPairF
+      · exact absurd (decide_eq_true_eq.mp hZero) h.1
+      · exact absurd h.2.1 (by simpa using hPairF)⟩
+  · -- The outer gate passed: the named range test binds the bound the reads use.
+    rename_i hGate
+    refine Iff.intro (fun h => ?_) (fun h => ?_)
+    · split at h
+      · -- The named range test passed: its proof and the body's own bind are in context,
+        -- so `assumption` finds both without naming the split's hypotheses.
+        have hAll :
+            a.attestingIndices.toArray.all
+              (fun i => i.toPlainNat < state.validators.size) = true := by assumption
+        have hBodyEq :
+            (blsFastAggregateVerify
+              (a.attestingIndices.toArray.attach.map
+                (fun i =>
+                  (state.validators[i.1.toPlainNat]'(by
+                    have h := Array.all_eq_true'.mp hAll i i.property
+                    simpa using h)).pubkey))
+              (computeSigningRoot a.data
+                (getDomain state domainPtcAttester (computeEpochAtSlot a.data.slot)))
+              a.signature) = true := by
+          assumption
+        have hSize : a.attestingIndices.toArray.size ≠ 0 := fun hz =>
+          hGate (Or.inl (by simpa using hz))
+        have hPair : (Array.range (a.attestingIndices.toArray.size - 1)).attach.all
+            (fun i => a.attestingIndices.toArray[i.1]'(by
+              have h := Array.mem_range.mp i.2
+              omega) ≤ a.attestingIndices.toArray[i.1 + 1]'(by
+              have h := Array.mem_range.mp i.2
+              omega)) = true := by
+          by_cases hp : (Array.range (a.attestingIndices.toArray.size - 1)).attach.all
+              (fun i => a.attestingIndices.toArray[i.1]'(by
+                have h := Array.mem_range.mp i.2
+                omega) ≤ a.attestingIndices.toArray[i.1 + 1]'(by
+                have h := Array.mem_range.mp i.2
+                omega)) = true
+          · exact hp
+          · exact absurd hGate (fun hneg => hneg (Or.inr (by simpa using hp)))
+        exact ⟨hSize, hPair, hAll,
+          ⟨fun i hi => by simpa using Array.all_eq_true'.mp hAll i hi, hBodyEq⟩⟩
+      · exact absurd h (by simp)
+    · -- The gates compose: the reads agree with `hVerify` up to proof irrelevance.
+      obtain ⟨hSizeNe, hPairT, hAll0, hRange, hVerify⟩ := h
+      rw [dite_eq_left hAll0]
+      exact hVerify
 
 /-! ## Layer 2: private core-only bridge lemmas, then the public semantic theorem -/
 
 /-- Bridges the adjacent nondecreasing check
-`isValidIndexedPayloadAttestation` performs (`Array.range` + `all` + `Option.getD`) into
-an indexed inequality between consecutive elements. -/
+`isValidIndexedPayloadAttestation` performs (the attached range walk) into an indexed
+inequality between consecutive elements. -/
 private theorem indexedPayloadAttestation_adjacentNondecreasing_iff (idx : Array ValidatorIndex) :
-    (Array.range (idx.size - 1)).all
-        (fun i => idx[i]?.getD default ≤ idx[i + 1]?.getD default) = true ↔
-      ∀ i (h : i + 1 < idx.size), idx[i]'(by omega) ≤ idx[i + 1]'h := by
-  rw [Array.all_eq_true]
+    ((Array.range (idx.size - 1)).attach.all
+        (fun i => idx[i.1]'(by
+          have h := Array.mem_range.mp i.2
+          omega) ≤ idx[i.1 + 1]'(by
+          have h := Array.mem_range.mp i.2
+          omega)) = true ↔
+      ∀ i (h : i + 1 < idx.size), idx[i]'(by omega) ≤ idx[i + 1]'h) := by
+  have hSize : (Array.range (idx.size - 1)).attach.size = idx.size - 1 := by
+    rw [Array.size_attach, Array.size_range]
   constructor
   · intro h i hi
-    have hi' : i < (Array.range (idx.size - 1)).size := by rw [Array.size_range]; omega
-    have h' := h i hi'
-    rw [Array.getElem_range hi'] at h'
-    rwa [Array.getElem?_eq_getElem (show i < idx.size by omega),
-      Array.getElem?_eq_getElem (show i + 1 < idx.size by omega), Option.getD_some,
-      Option.getD_some, decide_eq_true_eq] at h'
-  · intro h i hi
-    have hi' : i < idx.size - 1 := by simpa [Array.size_range] using hi
-    rw [Array.getElem_range hi]
-    rw [Array.getElem?_eq_getElem (show i < idx.size by omega),
-      Array.getElem?_eq_getElem (show i + 1 < idx.size by omega), Option.getD_some,
-      Option.getD_some, decide_eq_true_eq]
-    exact h i (by omega)
+    have hs : i < (Array.range (idx.size - 1)).attach.size := by rw [hSize]; omega
+    have hget := Array.getElem_attach (xs := (Array.range (idx.size - 1))) hs
+    simpa [hget, decide_eq_true_eq] using
+      (Array.all_eq_true (p := fun i => decide (idx[i.1]'(by
+          have h := Array.mem_range.mp i.2
+          omega) ≤ idx[i.1 + 1]'(by
+          have h := Array.mem_range.mp i.2
+          omega))).mp h i hs)
+  · intro h
+    apply Array.all_eq_true.mpr
+    intro j hj
+    have hj' : j < idx.size - 1 := by rw [hSize] at hj; omega
+    have hget := Array.getElem_attach (xs := (Array.range (idx.size - 1)))
+      (by rw [hSize]; omega)
+    have hgr := Array.getElem_range (n := idx.size - 1) (i := j)
+      (by rw [Array.size_range]; omega)
+    simp only [hget, hgr, decide_eq_true_eq]
+    exact h j (by omega)
 
 /-- Bridges the in-range check `isValidIndexedPayloadAttestation` performs
 (`Array.all` over the elements) into a membership-indexed bound. The bound is an
@@ -128,12 +198,13 @@ theorem isValidIndexedPayloadAttestation_eq_true_iff [Preset] [HasherTag] [Crypt
   rw [isValidIndexedPayloadAttestation_eq_true_iff_checks]
   simp only [indexedPayloadAttestation_adjacentNondecreasing_iff,
     indexedPayloadAttestation_indicesInRange_iff]
-  -- Only the last two conjuncts change shape; the first two pass through untouched.
+  -- The pair and range gates change shape; the trailing `∃` passes through, and the
+  -- range gate is exactly the `∃`'s bound, so the two statements fold together.
   refine and_congr_right (fun _ => and_congr_right (fun _ => ?_))
   constructor
+  · rintro ⟨_, hRange, hVerify⟩
+    exact ⟨hRange, hVerify⟩
   · rintro ⟨hRange, hVerify⟩
-    exact ⟨hRange, by rwa [progressiveListMap_getElem!_eq_attachMap _ _ _ _ hRange] at hVerify⟩
-  · rintro ⟨hRange, hVerify⟩
-    exact ⟨hRange, by rwa [progressiveListMap_getElem!_eq_attachMap _ _ _ _ hRange]⟩
+    exact ⟨hRange, hRange, hVerify⟩
 
 end EthCLSpecs.Proofs.Gloas
