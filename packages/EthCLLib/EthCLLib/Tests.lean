@@ -17,6 +17,7 @@ import EthCLLib.Tests.CLCheckedElab
 import EthCLLib.Tests.CLIndex
 import EthCLLib.Tests.CLAuthoring
 import EthCLLib.Tests.CLInheritChecked
+import EthCLLib.Tests.DigestSize
 
 /-!
 # `EthCLLib.Tests`: framework self-tests

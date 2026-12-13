@@ -32,6 +32,14 @@ hasher. The spec's `Root` is `Vector UInt8 32`, so this is its `hash_tree_root`.
 by the shuffle / seed derivation. -/
 @[inline] def sha [HasherTag] (b : ByteArray) : ByteArray := Hasher.hash (H := HasherTag.H) b
 
+/-- Every `sha` digest is 32 bytes, under either hasher selector. A body that
+reads digest byte `i` with `i < 32` discharges the bound from this fact.
+`HasherTag.shaSize` holds the proof; `sha` and the field name the same
+`Hasher.hash` call, because `instHasherOfTag` unfolds to the selector's
+`hasher` field. -/
+theorem sha_size [HasherTag] (b : ByteArray) : (sha b).size = 32 :=
+  HasherTag.shaSize b
+
 /-- `ForkData = {current_version, genesis_validators_root}`; framework-internal,
 hashed by `computeForkDataRoot`. -/
 structure ForkData where

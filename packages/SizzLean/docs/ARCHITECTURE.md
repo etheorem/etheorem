@@ -1211,6 +1211,7 @@ the verification frontier needs it, not before.
 | `Hasher/Sha256Spec.lean` | Pure-Lean SHA-256 reference; tightens TCB by replacing the FFI assertion with a kernel-checked `@[csimp]`. | 2 (deferred) |
 | `Hasher/Sha256Equiv.lean` | Two axioms naming the empirical FFI ≡ pure-Lean SHA-256 equivalence (`sha256Hash_eq_spec`, `sha256Combine_eq_spec`). Promotes the conformance-validated assertion to an auditable Lean axiom; replaceable by a `@[csimp]`-proved theorem in Phase 4. | 2 |
 | `Hasher/Sha256Batch.lean` | Stage 17b: FFI batched-combine primitive `sha256BatchCombine` for an `Array (ByteArray × ByteArray)` of sibling pairs, plus the third equivalence axiom `sha256BatchCombine_eq_spec`. The C shim ships in `LeanHazmatSha256/csrc/sha256_batch.c`: Intel ISA-L's multi-buffer engine on x86_64 Linux (Stage 17b.1), the OpenSSL EVP loop with a shared context elsewhere, behind one FFI surface. | 2 |
+| `Hasher/DigestSize.lean` | The 32-byte digest length of both shipping instances: `sha256Spec_hash_size` (axiom-free, from `LeanSha256.hash_size_eq_32`) and `sha256_hash_size` (proved through `sha256Hash_eq_spec`; the `Hasher Sha256` instance adds the other two SHA-256 axioms to its `#print axioms`). The EthCLLib `HasherTag.shaSize` field consumes both. | 2 |
 
 ### 9.4 Batched-combine plan (Stage 17b.1): Option A, single Sha256 tag
 
@@ -1537,7 +1538,7 @@ lakefile. `LeanSha256` uses `lakefile.toml` (pure Lean, no FFI);
     │   ├── SizzLean/
     │   │   ├── Spec/                   # SSZType + serialize/deserialize/hashTreeRoot (internal)
     │   │   ├── Repr/                   # SSZRepr class + deriving handler (public)
-    │   │   ├── Hasher/                 # Class + Sha256 (FFI) + Sha256Spec + Sha256Equiv + Sha256Batch
+    │   │   ├── Hasher/                 # Class + Sha256 (FFI) + Sha256Spec + Sha256Equiv + Sha256Batch + DigestSize
     │   │   ├── Cache/                  # TreeBacked (with pending overlay + serialised cache) /
     │   │   │                           #   UncachedSSZ / SSZ.Box / Update macro / MerkleTree (incl. HashCons)
     │   │   └── Proofs/                 # @[ssz_simp] set + Roundtrip / Injective / SizeBound (internal)
