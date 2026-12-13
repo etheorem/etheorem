@@ -25,8 +25,9 @@ cannot leave the vector. A read where the pyspec can raise `IndexError` goes thr
 size-aware `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
-`List[T, N](...)` does. An element of a state field reads as `state.f[i]!` and
-writes as `{ state with f := state.f.set! i v }`. Both are total, so they are for an
+`List[T, N](...)` does. An element of a state field whose index is in range reads as
+`state.f[i]'h`, with the bound in the term. The write `{ state with f := state.f.set! i v }`
+stays total: `set!` leaves the collection unchanged past the end, so the write is for an
 index already known to be in range.
 -/
 
