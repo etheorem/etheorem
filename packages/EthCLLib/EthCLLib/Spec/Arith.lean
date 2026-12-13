@@ -20,9 +20,9 @@ never letting the author pick the width by hand.
 The collection helpers (`sszDrop`, `bitGet` / `bitSet`) are total. A bit write
 past the end changes nothing, and an out-of-range read returns the default. Use them
 only at a position the caller already knows is in range, such as a fixed byte offset.
-`vget` and `vecSliceEq` take their bounds as proofs, so their reads cannot leave
-the vector. A read where the pyspec can raise `IndexError` goes through the size-aware
-`sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
+`vget`, `vecSliceEq`, and `shiftWindow` take their bounds as proofs, so their reads
+cannot leave the vector. A read where the pyspec can raise `IndexError` goes through the
+size-aware `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
 `List[T, N](...)` does. An element of a state field reads as `state.f[i]!` and
@@ -164,17 +164,24 @@ with `ha` / `hb` into each read's bound. -/
   (List.finRange len).all (fun k => a[aOff + k.val]'(by omega) == b[bOff + k.val]'(by omega))
 
 /-- Shift a ring-window down by `shift` and refill the tail. The first `keep` slots copy `v`
-read forward by `shift` (a total read that defaults past the end); the remaining `m - keep`
-slots come from `fill` keyed by the tail offset `j - keep`. Names the "shift the window
-down by `SLOTS_PER_EPOCH` and pad" step the ePBS rolling windows repeat
-(`process_builder_pending_payments`, `process_ptc_window`), so the threshold and the shift
-offset are written once. The output length matches the source, so it drops straight into the
-`Vector`-typed field it updates. The pad shape is the caller's: a constant (`fun _ => empty`)
-or an index-keyed refill (`fun k => fresh[k]!`). -/
-@[inline] def shiftWindow {α : Type} [Inhabited α] {m : Nat}
-    (v : Vector α m) (shift keep : Nat) (fill : Nat → α) : Vector α m :=
+read forward by `shift`; the remaining `m - keep` slots come from `fill` keyed by the tail
+offset `j - keep`. Names the "shift the window down by `SLOTS_PER_EPOCH` and pad" step the
+rolling windows repeat (`process_proposer_lookahead`, `process_builder_pending_payments`,
+`process_ptc_window`), so the threshold and the shift offset are written once. The output
+length matches the source, so it drops straight into the `Vector`-typed field it updates.
+
+Both reads carry their bounds. `h` says the kept prefix, read forward by `shift`, fits the
+window, so slot `j < keep` reads `v[j + shift]` with no default. `fill` takes its offset as
+a `Fin (m - keep)`, so an index-keyed refill (`fun k => fresh[k.val]'…`) gets the offset's
+bound from `k.isLt`. A constant pad ignores it (`fun _ => empty`). Each caller discharges
+`h` from its field's length, the `Vector` type index. -/
+@[inline] def shiftWindow {α : Type} {m : Nat}
+    (v : Vector α m) (shift keep : Nat) (fill : Fin (m - keep) → α)
+    (h : keep + shift ≤ m) : Vector α m :=
+  -- `hj` names the branch condition, so each arm's bound joins it with `j.isLt` and `h`.
   Vector.ofFn (fun j : Fin m =>
-    if j.val < keep then v.toArray[j.val + shift]! else fill (j.val - keep))
+    if hj : j.val < keep then v[j.val + shift]'(by omega)
+    else fill ⟨j.val - keep, by have := j.isLt; omega⟩)
 
 /-- A `UInt64` taken mod `n` lands in `[0, n)` once read back as a `Nat`, given `n`
 positive and in range. The bound behind `vmodGet`, the proof-carrying read into a

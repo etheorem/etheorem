@@ -7,7 +7,7 @@ import SizzLean.Proofs.ProgressiveListPush
 /-!
 # `EthCLSpecs.Proofs.Gloas.BuilderPendingPayments`: the builder-payment epoch substep
 
-`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:387-410`)
+`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:387-411`)
 computes the quorum threshold, then modifies two fields sequentially within one state
 transition. This file characterizes the whole transition as one value. When
 `builderPaymentQuorum preState` succeeds, the run on `preState` returns `preState` with
@@ -658,7 +658,7 @@ field's current value shifted down by `SLOTS_PER_EPOCH` and padded with empties.
 def expectedPaymentWindow [Preset] (state : BeaconState) :
     Vector BuilderPendingPayment (2 * slotsPerEpoch) :=
   shiftWindow state.builderPendingPayments slotsPerEpoch slotsPerEpoch
-    (fun _ => (default : BuilderPendingPayment))
+    (fun _ => (default : BuilderPendingPayment)) (by omega)
 
 /-- Lower half of `expectedPaymentWindow`: each index `i < slotsPerEpoch` copies the
 old upper half at `i + slotsPerEpoch`. Both reads carry their bounds: the window holds
@@ -670,13 +670,7 @@ theorem expectedPaymentWindow_get_lt [Preset] (state : BeaconState)
       vget state.builderPendingPayments (i + slotsPerEpoch) (by
         omega) := by
   unfold expectedPaymentWindow shiftWindow vget
-  have hsz : state.builderPendingPayments.toArray.size = 2 * slotsPerEpoch :=
-    Vector.size_toArray _
-  have hidx : i + slotsPerEpoch < state.builderPendingPayments.toArray.size := by omega
-  rw [← Vector.getElem_toArray hidx]
-  simp only [Vector.getElem_ofFn (show i < 2 * slotsPerEpoch by omega),
-    ite_eq_left hi,
-    getElem!_pos state.builderPendingPayments.toArray (i + slotsPerEpoch) hidx]
+  simp only [Vector.getElem_ofFn (show i < 2 * slotsPerEpoch by omega), dite_eq_left hi]
 
 /-- Upper half of `expectedPaymentWindow`: each index in
 `[slotsPerEpoch, 2 * slotsPerEpoch)` is the empty `BuilderPendingPayment`. The read
@@ -685,7 +679,7 @@ theorem expectedPaymentWindow_get_upper [Preset] (state : BeaconState)
     (i : Nat) (hi : slotsPerEpoch ≤ i) (hi' : i < 2 * slotsPerEpoch) :
     vget (expectedPaymentWindow state) i hi' = (default : BuilderPendingPayment) := by
   unfold expectedPaymentWindow shiftWindow vget
-  simp only [Vector.getElem_ofFn hi', ite_eq_right (Nat.not_lt.mpr hi)]
+  simp only [Vector.getElem_ofFn hi', dite_eq_right (Nat.not_lt.mpr hi)]
 
 /-! ## The whole-transition contract
 
@@ -734,7 +728,7 @@ theorem processBuilderPendingPayments_run [Preset] :
         { state with
             builderPendingPayments :=
               shiftWindow state.builderPendingPayments slotsPerEpoch slotsPerEpoch
-                (fun _ => (default : BuilderPendingPayment)) }
+                (fun _ => (default : BuilderPendingPayment)) (by omega) }
       : GloasRun Unit).run preState
     = (match getBuilderPaymentQuorumThreshold preState with
       | .error e => .error e
@@ -776,7 +770,7 @@ theorem processBuilderPendingPayments_run [Preset] :
           { state with
               builderPendingPayments :=
                 shiftWindow state.builderPendingPayments slotsPerEpoch slotsPerEpoch
-                  (fun _ => (default : BuilderPendingPayment)) }
+                  (fun _ => (default : BuilderPendingPayment)) (by omega) }
         : GloasRun Unit).run preState
       = .ok ((), { preState with
           builderPendingWithdrawals := expectedWithdrawals quorum preState,
