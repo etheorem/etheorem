@@ -7,7 +7,7 @@ The flagship of the fork-inheritance model (`SPEC_AUTHORING_MODEL.md` §4,
 `SPECS_ARCHITECTURE.md` §4.1). Gloas's `BeaconState` carries every field the Fulu
 epoch substeps read, so most substeps are `inherit`ed verbatim: each captured Fulu
 `forkdef` is re-elaborated in the Gloas namespace against `Gloas.State`
-(`= SSZ.Box _ Gloas.BeaconState`), with its sibling calls rebinding to the Gloas
+(the plain `Gloas.BeaconState` record), with its sibling calls rebinding to the Gloas
 copies. Gloas restates only the bodies its pinned text changes: the EIP-8061 churn
 helpers, `slash_validator`, `get_next_sync_committee_indices`,
 `get_beacon_proposer_indices`, `process_pending_deposits`, and
@@ -105,19 +105,19 @@ forkdef getActivationChurnLimit (state : State) : Except StateTransitionError Gw
 
 forkdef computeExitEpochAndUpdateChurn (exitBalance : Gwei) : StateTransition Epoch := do
   let state ← get
-  let currentEpoch := computeEpochAtSlot (sszGet state slot)
+  let currentEpoch := computeEpochAtSlot state.slot
   -- `max(state.earliest_exit_epoch, compute_activation_exit_epoch(get_current_epoch(state)))`:
   -- the exit epoch is the checked `Epoch` chain, bound before the `max` that reads it
   -- (`SPEC_ARITHMETIC.md` §4.3).
   let exitEpoch ← computeActivationExitEpoch currentEpoch
-  let earliest := max (sszGet state earliestExitEpoch) exitEpoch
+  let earliest := max state.earliestExitEpoch exitEpoch
   let perEpochChurn ← liftErr (getExitChurnLimit state)
-  let consume := if (sszGet state earliestExitEpoch) < earliest then perEpochChurn else (sszGet state exitBalanceToConsume)
+  let consume := if state.earliestExitEpoch < earliest then perEpochChurn else state.exitBalanceToConsume
   let (ee, ebtc) ← reserveChurn exitBalance consume perEpochChurn earliest
   let remaining ← ebtc - exitBalance
 
   modifyState fun state =>
-    sszUpdate state with exitBalanceToConsume := remaining, earliestExitEpoch := ee
+    { state with exitBalanceToConsume := remaining, earliestExitEpoch := ee }
   return ee
 
 inherit initiateValidatorExit
@@ -131,11 +131,15 @@ path. Now every path that slashes a validator (proposer and attester slashings a
 every payment the validator proposed. The Fulu body is restated because the spec restates it;
 `whistleblower_index` defaults to the proposer, as the spec's `None` does. -/
 forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
-  let epoch := computeEpochAtSlot (sszGet (← get) slot)
+  let epoch := computeEpochAtSlot (← get).slot
   initiateValidatorExit i
   let state ← get
-  let validator ← sszGetIdx (sszGet state validators) i
-  let slashIdx ← epoch % Const.epochsPerSlashingsVectorC
+  let validator ← sszGetIdx state.validators i
+  -- The ring index is the same checked modulo through `CLUint64.modFin`, which raises
+  -- where `%` raises and returns the remainder as a `Fin` below
+  -- `EPOCHS_PER_SLASHINGS_VECTOR`, the length of `state.slashings`. The read carries that
+  -- bound, and the write takes the same position (`SPEC_ARITHMETIC.md` §4.5).
+  let slashIdx ← CLUint64.modFin epoch Const.epochsPerSlashingsVectorC
 
   -- Mark slashed, extend withdrawability, record the effective balance in the
   -- slashings ring buffer, and apply the slashing penalty. The withdrawability
@@ -149,9 +153,12 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
     { validator with
         slashed := true,
         withdrawableEpoch := withdrawable }
-  let ringTotal ← vget (sszGet state slashings) slashIdx.toPlainNat + validator.effectiveBalance
-  let state := sszUpdate state with
-    slashings[slashIdx.toPlainNat]! := ringTotal
+  -- The divisor view's plain value is the vector length (`ofNatLT_toPlainNat`).
+  have hSlot : slashIdx.val < Const.epochsPerSlashingsVector := by
+    simpa [Const.epochsPerSlashingsVectorC, CLUint64.ofNatLT_toPlainNat] using slashIdx.isLt
+  let ringTotal ← state.slashings[slashIdx.val] + validator.effectiveBalance
+  let state := { state with
+    slashings := state.slashings.set! slashIdx.val ringTotal }
   let slashingPenalty ← validator.effectiveBalance / Const.minSlashingPenaltyQuotientElectra
   let state ← decreaseBalance state i slashingPenalty
   set state
@@ -166,12 +173,15 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
 
   -- [New in Gloas:EIP7732] Void the pending builder payments for blocks the slashed
   -- validator proposed. `default` is the all-zero `BuilderPendingPayment.empty()`.
+  -- `h : paymentIndex ∈ [0:2 * SLOTS_PER_EPOCH]` bounds the ring read below, the
+  -- `builderPendingPayments` window's own length.
   let empty : BuilderPendingPayment := default
   modifyState fun state => Id.run do
     let mut state := state
-    for paymentIndex in [0:2 * Const.slotsPerEpoch] do
-      if (vget (sszGet state builderPendingPayments) paymentIndex).proposerIndex == i then
-        state := sszUpdate state with builderPendingPayments[paymentIndex]! := empty
+    for h : paymentIndex in [0:2 * Const.slotsPerEpoch] do
+      if (state.builderPendingPayments[paymentIndex]'h.upper).proposerIndex == i then
+        state := { state with
+          builderPendingPayments := state.builderPendingPayments.set! paymentIndex empty }
     return state
 inherit getDomain
 inherit getPendingBalanceToWithdraw
@@ -217,7 +227,7 @@ This overrides the Fulu loop. An empty active set rejects on the selection's
 `assert total > 0`, the assert class, where Fulu raises `ZeroDivisionError`. The inherited
 `getNextSyncCommittee` below late-binds its index draw to this Gloas copy. -/
 forkdef getNextSyncCommitteeIndices (state : State) :
-    Except StateTransitionError (Array ValidatorIndex) := do
+    Except StateTransitionError (Vector ValidatorIndex Const.syncCommitteeSize) := do
   let epoch ← currentEpochOf state + 1
   let seed ← getSeed state epoch Const.domainSyncCommittee
   let active ← getActiveValidatorIndices state epoch
@@ -234,7 +244,7 @@ validator is slashed, the candidate set is empty, and `compute_balance_weighted_
 list read through `getAt`, before the seed, as the pinned comprehension does. -/
 forkdef getBeaconProposerIndices (state : State) (epoch : Epoch) :
     Except StateTransitionError (Array ValidatorIndex) := do
-  let validators := sszGet state validators
+  let validators := state.validators
   let active ← getActiveValidatorIndices state epoch
   let indices ← active.filterM fun vi => do
     let validator ← liftErr (getAt validators vi)
@@ -263,13 +273,13 @@ forkdef processPendingDeposits : StateTransition Unit := do
   let nextEpoch ← currentEpochOf state + 1
   -- [Modified in Gloas:EIP8061] Deposits still consume the activation-only churn budget.
   let availableForProcessing ←
-    (sszGet state depositBalanceToConsume) + (← liftErr (getActivationChurnLimit state))
+    state.depositBalanceToConsume + (← liftErr (getActivationChurnLimit state))
   let mut processedAmount : Gwei := 0
   let mut nextDepositIndex := 0
   let mut depositsToPostpone : Array PendingDeposit := #[]
   let mut isChurnLimitReached := false
-  let finalizedSlot ← computeStartSlotAtEpoch (sszGet state finalizedCheckpoint).epoch
-  let pendingDeposits := (sszGet state pendingDeposits).toArray
+  let finalizedSlot ← computeStartSlotAtEpoch state.finalizedCheckpoint.epoch
+  let pendingDeposits := state.pendingDeposits.toArray
 
   for deposit in pendingDeposits do
     -- Check if deposit has been finalized, otherwise, stop processing.
@@ -285,10 +295,11 @@ forkdef processPendingDeposits : StateTransition Unit := do
       match validatorIndexByPubkey? state deposit.pubkey with
       | some vi =>
         -- `state.validators[ValidatorIndex(validator_pubkeys.index(deposit.pubkey))]`: the
-        -- read is in range, because `findIdx?` returned `vi`. The cast is omitted and cannot
-        -- raise. Gloas's registry is a `ProgressiveList` with no SSZ cap, but a Lean array of
-        -- 8-byte entries holds fewer than `2^61` of them, so the position is below `2^64`.
-        let validator := sszGet state validators[vi]!
+        -- read carries its bound, because `vi : Fin state.validators.size` came from the scan.
+        -- The cast is omitted and cannot raise. Gloas's registry is a `ProgressiveList` with
+        -- no SSZ cap, but a Lean array of 8-byte entries holds fewer than `2^61` of them, so
+        -- the position is below `2^64`.
+        let validator := state.validators[vi]
         (decide (validator.exitEpoch < Const.farFutureEpoch),
           decide (validator.withdrawableEpoch < nextEpoch))
       | none => (false, false)
@@ -318,9 +329,9 @@ forkdef processPendingDeposits : StateTransition Unit := do
   -- only in that branch, as Python's does.
   let depositBalance : Gwei ←
     if isChurnLimitReached then availableForProcessing - processedAmount else pure 0
-  modifyState fun state => sszUpdate state with
+  modifyState fun state => { state with
     pendingDeposits := remaining,
-    depositBalanceToConsume := depositBalance
+    depositBalanceToConsume := depositBalance }
 
 inherit pcLoop
 inherit processPendingConsolidations
@@ -338,14 +349,14 @@ is an uncapped progressive list at the pin, so the reset takes the array whole a
 nothing can raise. Heze inherits this override. -/
 forkdef processParticipationFlagUpdates : StateTransition Unit := do
   let state ← get
-  let current := sszGet state currentEpochParticipation
-  let count := (sszGet state validators).size
+  let current := state.currentEpochParticipation
+  let count := state.validators.size
   let zeros : ProgressiveList ParticipationFlags :=
     ⟨Array.replicate count (0 : ParticipationFlags)⟩
   modifyState fun state =>
-    sszUpdate state with
+    { state with
       previousEpochParticipation := current,
-      currentEpochParticipation  := zeros
+      currentEpochParticipation  := zeros }
 
 -- Shuffle-dependent substeps: now inheritable since the committee layer is in the
 -- Gloas namespace. `processProposerLookahead`'s `getBeaconProposerIndices` call binds
@@ -379,18 +390,24 @@ forkdef processBuilderPendingPayments : StateTransition Unit := do
   let quorum ← liftErr (getBuilderPaymentQuorumThreshold state)
 
   -- Queue the withdrawal of every previous-epoch payment whose weight clears the quorum.
-  let payments := sszGet state builderPendingPayments
-  for i in [0:Const.slotsPerEpoch] do
-    let p := vget payments i
+  -- `List.finRange SLOTS_PER_EPOCH`: the loop's positions as `Fin`, each carrying its own
+  -- bound, so the window read is proof-carrying with no default.
+  let payments := state.builderPendingPayments
+  for k in List.finRange Const.slotsPerEpoch do
+    let p := payments[k.val]'(by
+      have hPos := k.isLt
+      have hSpe := Const.slotsPerEpochPos
+      omega)
     if p.weight ≥ quorum then
       appendState builderPendingWithdrawals p.withdrawal
 
   -- Shift the payment window down by `SLOTS_PER_EPOCH` and pad with empties.
   let empty : BuilderPendingPayment := default
   modifyState fun state =>
-    sszUpdate state with builderPendingPayments :=
-      shiftWindow (sszGet state builderPendingPayments) Const.slotsPerEpoch Const.slotsPerEpoch
-        (fun _ => empty)
+    { state with
+        builderPendingPayments :=
+          shiftWindow state.builderPendingPayments Const.slotsPerEpoch Const.slotsPerEpoch
+            (fun _ => empty) }
 
 /-- `compute_ptc` (EIP-7732, `gloas/beacon-chain.md:1266-1282`): the payload-timeliness committee for
 `slot`, with possible duplicates. Concatenate every beacon committee for the slot in
@@ -420,7 +437,9 @@ forkdef computePtc (state : State) (slot : Slot) :
       pure (acc ++ committee))
     (#[] : Array ValidatorIndex)
   let sel ← computeBalanceWeightedSelection state indices seed Const.ptcSize false
-  return Vector.ofFn (fun i : Fin Const.ptcSize => sel[i.val]!)
+  -- The selection is a `Vector ValidatorIndex PTC_SIZE` (`computeBalanceWeightedSelection`'s
+  -- refined return), so the `Fin PTC_SIZE` positions read with their own bound.
+  return Vector.ofFn (fun i : Fin Const.ptcSize => sel[i.val]'i.isLt)
 
 /-- `process_ptc_window` (EIP-7732, `gloas/beacon-chain.md:1737-1748`): shift the cached PTC window down
 by `SLOTS_PER_EPOCH` and recompute the last epoch's per-slot PTCs from the snapshot
@@ -448,12 +467,13 @@ forkdef processPtcWindow : StateTransition Unit := do
       computePtc state slot))
 
   modifyState fun state =>
-    sszUpdate state with ptcWindow :=
-      -- `keep` is the window minus the shifted-out epoch:
-      -- `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH`.
-      shiftWindow (sszGet state ptcWindow) Const.slotsPerEpoch
-        ((Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch)
-        (fun k => fresh[k]!)
+    { state with
+        ptcWindow :=
+          -- `keep` is the window minus the shifted-out epoch:
+          -- `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH`.
+          shiftWindow state.ptcWindow Const.slotsPerEpoch
+            ((Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch)
+            (fun k => fresh[k]!) }
 
 end
 
