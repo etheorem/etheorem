@@ -29,9 +29,11 @@ inherit isEligibleForPartialWithdrawals
 
 /-- `addressOf` over `Gloas.Validator`: the 20-byte execution address in the validator's
 withdrawal credentials. Fulu's version is a plain `def` bound to `Fulu.Validator`, so it
-is restated here for the Gloas validator. -/
+is restated here for the Gloas validator. Each read is proof-carrying: `12 + i.val` runs
+below the credentials' 32 bytes for every `i : Fin 20`, so the bound is `omega` at the
+read, as in Fulu's `addressOf`. -/
 def addressOf (v : Validator) : ExecutionAddress :=
-  Vector.ofFn (fun i : Fin 20 => vget v.withdrawalCredentials (12 + i.val))
+  Vector.ofFn (fun i : Fin 20 => v.withdrawalCredentials[12 + i.val]'(by omega))
 
 /-- `get_balance_after_withdrawals` over `Gloas.State`: the balance net of any
 already-queued withdrawals for `vi`. Fulu's version is a plain `def` bound to

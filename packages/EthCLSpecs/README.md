@@ -145,7 +145,7 @@ column is the fork's own diff, for scale.
 | Axiom | Theorems resting on it |
 | --- | --- |
 | `propext` | 148 |
-| `Classical.choice` | 101 |
+| `Classical.choice` | 100 |
 | `Quot.sound` | 140 |
 | `Lean.ofReduceBool` | 0 |
 | `Lean.trustCompiler` | 0 |

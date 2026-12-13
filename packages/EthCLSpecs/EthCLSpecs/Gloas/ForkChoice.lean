@@ -567,9 +567,15 @@ forkdef getHead (store : Store map) : StoreTransition ForkChoiceNode := do
   -- a `foldlM` over the throwing `betterOf`.
   fuelLoop (2 * (FcMap.keys store.blocks).length + 2) head head fun head => do
     let children := (← getNodeChildren store head).filter nodes.contains
-    if children.isEmpty then pure (.done head)
+    if hEmpty : children.isEmpty then pure (.done head)
     else
-      let best ← children.foldlM (init := children[0]!) (betterOf store)
+      -- `children[0]`: the nonempty branch, so the first-child seed of the `max` fold is
+      -- in range by the branch itself.
+      have h0 : 0 < children.size := by
+        have h1 : ¬ (children.size = 0) := fun hs =>
+          hEmpty (Array.isEmpty_iff.mpr (Array.size_eq_zero_iff.mp hs))
+        omega
+      let best ← children.foldlM (init := children[0]'h0) (betterOf store)
       pure (.next best)
 where
   /-- The better of two candidate head nodes under the `(weight, root, tiebreaker)`
@@ -764,7 +770,11 @@ forkdef onPayloadAttestationMessage (msg : PayloadAttestationMessage) (isFromBlo
     -- crosses `evalNestedStateTransition` to reach this store handler. The bind sits after the
     -- `data.slot == state.slot` guard that bounds the index.
     let ptc ← evalNestedStateTransition state (getPtc state data.slot)
-    let ptcIndices := (Array.range Const.ptcSize).filter fun i => vget ptc i == msg.validatorIndex
+    -- The PTC positions matching the validator: `Array.attach` keeps the
+    -- `range(PTC_SIZE)` walk with each position's range proof, and the unwrap projects
+    -- the plain positions back, so the index set is the same values in the same order.
+    let ptcIndices := ((Array.range Const.ptcSize).attach.filter
+      (fun i => ptc[i.1]'(Array.mem_range.mp i.2) == msg.validatorIndex)).map (·.1)
     assert (ptcIndices.size > 0)
     if isFromBlock then set (← recordPtcVotes store data ptcIndices)
     else
