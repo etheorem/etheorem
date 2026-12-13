@@ -31,8 +31,10 @@ namespace EthCLLib.Tests.FrameworkUtils
 #guard saturatingSub 3 5 = 0
 #guard saturatingSub 3 3 = 0
 #guard (uint64ToBytes 258).size = 8
-#guard le8 (uint64ToBytes 258) = 258
-#guard le8 (uintToBytes (258 : UInt64)) = 258
+-- `le8` takes the bound `8 ≤ b.size`. `decide` closes it: the kernel reduces the
+-- serializer's fixed 8-byte `Array.ofFn` to its size.
+#guard le8 (uint64ToBytes 258) (by decide) = 258
+#guard le8 (uintToBytes (258 : UInt64)) (by decide) = 258
 
 /-! ## `vecSliceEq`: the withdrawal-address window
 

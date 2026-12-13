@@ -76,21 +76,24 @@ private def pinSamplerCounterOverflow : Bool :=
   letI : HasherTag := fastHasherTag
   -- One candidate (`total = 1`): validator `3` with a 32 ETH effective balance, and no
   -- shuffle, so `perm` is empty. The binders are the caller's facts: `total > 0`, the
-  -- shuffle facts (vacuous with `shuffle = false`), and `len(selected) ≤ size`.
+  -- shuffle facts (vacuous with `shuffle = false`), `len(selected) ≤ size`, and the digest
+  -- invariant (a pass at `i % 16 ≠ 0` reads 32 bytes).
   let run (i : Nat) (randomBytes : ByteArray) (selected : Array ValidatorIndex)
-      (hSelected : selected.size ≤ 1) :=
+      (hSelected : selected.size ≤ 1) (hBytes : i % 16 ≠ 0 → randomBytes.size = 32) :=
     cbwsAux #v[(3 : ValidatorIndex)] #[] #v[(32000000000 : Gwei)] ByteArray.empty 1 false i
-      randomBytes selected (by decide) (fun h => nomatch h) hSelected
+      randomBytes selected (by decide) (fun h => nomatch h) hSelected hBytes
+  let zeros : ByteArray := ByteArray.mk (Array.replicate 32 0)
   -- A full selection returns even at `i = 2**64`: the size check precedes the increment,
   -- the spec's `while` order. No pass runs, so no hash is drawn.
-  (match run UInt64.size ByteArray.empty #[7] (by decide) with
+  (match run UInt64.size ByteArray.empty #[7] (by decide) (by decide) with
     | .ok sel => sel.toArray == #[7] | _ => false) &&
-  -- A full selection returns at the last counter value.
-  (match run (UInt64.size - 1) ByteArray.empty #[7] (by decide) with
+  -- A full selection returns at the last counter value. The pass would not draw a fresh
+  -- hash there, so the digest invariant asks for a 32-byte buffer.
+  (match run (UInt64.size - 1) zeros #[7] (by decide) (fun _ => by decide) with
     | .ok sel => sel.toArray == #[7] | _ => false) &&
   -- All-zero random bytes, so the last pass fills the selection and the increment throws
   -- the `.arithmetic` fault of `checkedSucc`.
-  (match run (UInt64.size - 1) (ByteArray.mk (Array.replicate 32 0)) #[] (by decide) with
+  (match run (UInt64.size - 1) zeros #[] (by decide) (fun _ => by decide) with
     | .error (.arithmetic _) => true | _ => false)
 #guard pinSamplerCounterOverflow
 

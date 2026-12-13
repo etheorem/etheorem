@@ -127,16 +127,22 @@ positions read `0`); the inverse of `vecToBytes` for a well-sized buffer. -/
 /-- A 32-byte hash-tree-root `ByteArray` as a `Vector UInt8 32`. -/
 @[inline] def bytesToRoot (b : ByteArray) : Vector UInt8 32 := bytesToVec 32 b
 
-/-- First 8 bytes of `b` as a little-endian `Nat` (`bytes_to_uint64`). -/
-def le8 (b : ByteArray) : Nat :=
-  (List.range 8).foldl (fun acc i => acc + (b.get! i).toNat * (256 ^ i)) 0
+/-- First 8 bytes of `b` as a little-endian `Nat` (`bytes_to_uint64`). The caller bounds
+the buffer: `h` carries `8 ≤ b.size`, so every read is proof-carrying. The pyspec caller
+reads a 32-byte digest, and `sha_size` discharges `h` there. `k : Fin 8` from
+`List.finRange` gives `k.val < 8`, and `omega` joins it with `h` into each read's bound. -/
+def le8 (b : ByteArray) (h : 8 ≤ b.size) : Nat :=
+  (List.finRange 8).foldl
+    (fun acc k => acc + (b[k.val]'(by have := k.isLt; omega)).toNat * (256 ^ k.val)) 0
 
 /-- 4 little-endian bytes of a `Nat` (`int.to_bytes(4, "little")`). -/
 def u32leBytes (x : Nat) : ByteArray :=
   ⟨Array.ofFn (n := 4) (fun i => UInt8.ofNat ((x >>> (8 * i.val)) % 256))⟩
 
-/-- Two bytes at offset `off` as a little-endian `Nat` (`bytes_to_uint64` on 2 bytes). -/
-def le2 (b : ByteArray) (off : Nat) : Nat := (b.get! off).toNat + (b.get! (off + 1)).toNat * 256
+/-- Two bytes at offset `off` as a little-endian `Nat` (`bytes_to_uint64` on 2 bytes). The
+caller bounds the window: `h` carries `off + 2 ≤ b.size`, so both reads are proof-carrying. -/
+def le2 (b : ByteArray) (off : Nat) (h : off + 2 ≤ b.size) : Nat :=
+  (b[off]'(by omega)).toNat + (b[off + 1]'(by omega)).toNat * 256
 
 /-! ## Collections (total) -/
 

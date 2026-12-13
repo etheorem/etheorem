@@ -6,7 +6,7 @@ import EthCLSpecs.Fulu.Committees
 `compute_shuffled_permutation` (`fulu/minimal.py:1252-1275`) returns one position for each of
 the `index_count` indices, and every position lies in `[0, index_count)`. `computeCommittee`
 reads `perm[position]` and then `indices[perm[position]]`, and these two facts are the bounds
-of those reads. `computeShuffledPermutation` (`Fulu/Committees.lean:52-88`) runs each round
+of those reads. `computeShuffledPermutation` (`Fulu/Committees.lean:52-89`) runs each round
 over a `Vector (Fin indexCount) indexCount`, so both facts follow from the types once the
 body unfolds: the vector's length is `indexCount`, and every `Fin indexCount` entry is below
 `indexCount`. The empty registry takes the `#[]` branch, which states both facts trivially.
@@ -15,8 +15,8 @@ These two lemmas are the length and range parts of the shuffle's bijection claim
 no `@[characterizes]` tag: the main contract is that the positions are a permutation of
 `[0, index_count)`, and that also needs injectivity, which stays open.
 
-`computeCommittee` (`Fulu/Committees.lean:143-183`) and `computeBalanceWeightedSelection`
-(`Fulu/Committees.lean:283-314`) cannot cite these lemmas. This module imports the fork body,
+`computeCommittee` (`Fulu/Committees.lean:144-184`) and `computeBalanceWeightedSelection`
+(`Fulu/Committees.lean:296-329`) cannot cite these lemmas. This module imports the fork body,
 and each child fork re-elaborates the body against its own shuffle. So each body proves the
 same two facts inline, through tactics that unfold the shuffle by its unqualified name.
 Gloas and Heze inherit `computeShuffledPermutation` as separate constants, and these
