@@ -4,14 +4,15 @@ import EthCLSpecs.Fulu.EpochProcessing
 # `EthCLSpecs.Proofs.Fulu.EpochProcessing`: the fresh proposers' length
 
 `processProposerLookahead` refills the tail of the proposer lookahead with
-`getBeaconProposerIndices`' array, keyed by the fill offset `shiftWindow` hands it. The
-read is proof-carrying through a guard: the fill's positions run below the fresh window's
-length, one epoch of proposers, so the guard holds at every reachable position, and past
-it the arm returns the same `Inhabited` default the total read returned. That argument
-rests on the producer's length: `getBeaconProposerIndices_size` states that the array
-holds exactly one proposer per slot, `SLOTS_PER_EPOCH` entries, whatever the state. The
-body cannot cite this module (it would close the import cycle), so the theorem is the
-recorded justification of the read's bound, and the smoke gate is the behavioral check.
+`getBeaconProposerIndices`' array, keyed by the fill offset `shiftWindow` hands it. That
+fill read stays total in the body: `shiftWindow`'s `fill` argument is `Nat → α` with no
+bound on `k`, and the stage-11 plan (WS-429) bounds only the kept-prefix read, so the read
+is recorded for the close-out (WS-229) until `fill` takes its bound. This module states the
+producer half of that future proof: `getBeaconProposerIndices_size` says the array holds
+exactly one proposer per slot, `SLOTS_PER_EPOCH` entries, whatever the state, so a bounded
+`fill` would read in range at every position. The body cannot cite this module (it would
+close the import cycle), so the theorem is the recorded justification, and the smoke gate
+is the behavioral check.
 
 `computeProposerIndices` builds the array in two `mapM` passes over `Array.range
 SLOTS_PER_EPOCH`, and a successful `mapM` preserves its input's length, so the theorem is
@@ -24,10 +25,10 @@ set_option autoImplicit false
 
 namespace EthCLSpecs.Proofs.Fulu
 
-open EthCLLib.Spec (HasherTag liftErr)
+open EthCLLib.Spec (HasherTag)
 open EthCLSpecs.Fulu (Preset BeaconState Epoch ValidatorIndex Bytes32 getBeaconProposerIndices
-  computeProposerIndices computeStartSlotAtEpoch getActiveValidatorIndices getSeed)
-open EthCLSpecs.Fulu.Const (slotsPerEpoch domainBeaconProposer)
+  computeProposerIndices)
+open EthCLSpecs.Fulu.Const (slotsPerEpoch)
 
 /-- A bind whose result succeeds: the left action succeeded with some `a`, and `k a`
 produced the result. -/
@@ -92,9 +93,10 @@ theorem computeProposerIndices_size [Preset] [HasherTag] :
   rw [h2, h1, Array.size_range]
 
 /-- `get_beacon_proposer_indices` returns one proposer per slot: a successful run holds
-exactly `SLOTS_PER_EPOCH` entries, whatever the state. This is the bound the
-proposer-lookahead refill leans on: the fill's positions run below one epoch's worth of
-fresh proposers, so the guarded read holds at every reachable position. -/
+exactly `SLOTS_PER_EPOCH` entries, whatever the state. This is the producer half of the
+proposer-lookahead fill read's bound: the fill's positions run below one epoch's worth of
+fresh proposers, so once `shiftWindow`'s `fill` argument carries its bound (WS-429 scope,
+or the WS-229 record), the read is in range at every position. -/
 theorem getBeaconProposerIndices_size [Preset] [HasherTag] :
     ∀ (state : BeaconState) (epoch : Epoch) (arr : Array ValidatorIndex),
       getBeaconProposerIndices state epoch = Except.ok arr →

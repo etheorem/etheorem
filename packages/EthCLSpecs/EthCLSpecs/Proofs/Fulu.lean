@@ -29,7 +29,7 @@ Re-exports:
 * `EthCLSpecs.Proofs.Fulu.Committees`: `computeShuffledPermutation` returns one position per
   index, and every position is below the index count.
 * `EthCLSpecs.Proofs.Fulu.EpochProcessing`: `getBeaconProposerIndices` returns one proposer
-  per slot, the length the proposer-lookahead refill's guarded fill read leans on.
+  per slot, the producer half of the proposer-lookahead fill read's bound.
 * `EthCLSpecs.Proofs.Fulu.Registry`: `validatorIndexByPubkey?` returns the position of the
   `findIdx?` scan, the first validator with the pubkey, and its result type carries the
   registry bound.

@@ -246,11 +246,16 @@ forkdef getInactivityPenaltyDeltas (state : State) : Except StateTransitionError
 /-- Apply per-validator `(rewards, penalties)` to balances. `increaseBalance` rejects on a
 `uint64` overflow, so the fold runs in `StateTransition`. Each call casts the position with
 the pyspec's checked `ValidatorIndex(index)` (`fulu/minimal.py:1840-1841`). The delta arrays
-have the registry's length, so their reads are structural — but that tie lives inside the
-producers, which `Array.replicate` the registry length: the plain `Array` argument carries
-no length, and a refined producer return would reach the frozen `runRewards` serialization
-path (Gloas and Heze build the same `Deltas` blobs from these functions). The two reads keep
-the total form and default past an end no reachable caller passes. -/
+have the registry's length, so their reads are structural. Two obstacles keep that tie out
+of the body: the producers fill the arrays through `setAt` inside a loop, so a refined
+return (`Vector Gwei n`) needs a loop invariant for the length the body cannot discharge
+locally, and `processRewardsAndPenalties` applies the deltas to the state after earlier
+calls, so the read's bound also needs that `increaseBalance` / `decreaseBalance` keep
+`validators.size` across calls. A refined producer return would reach the `runRewards`
+serialization path as a consequence (Gloas and Heze build the same `Deltas` blobs from these
+functions), not as the cause. The two reads keep the total form and default past an end no
+reachable caller passes; the review of attempt 1 accepted this documented form (no seam
+follow-up), and the reads are recorded for the close-out (WS-229). -/
 forkdef applyDeltas (rewards penalties : Array Gwei) (state : State) :
     StateTransition State := do
   let mut state := state
@@ -608,14 +613,16 @@ forkdef processProposerLookahead : StateTransition Unit := do
   -- forward by one epoch; the last `SLOTS_PER_EPOCH` slots take the fresh proposers.
   set { state with proposerLookahead :=
     (shiftWindow old Const.slotsPerEpoch (Const.minSeedLookahead.toPlainNat * Const.slotsPerEpoch)
-      -- `shiftWindow` keys the tail by the kept prefix, so the fill's positions run below
-      -- the fresh window's length, one epoch of proposers; there the guard holds and the
-      -- read carries its bound, and past it the arm returns the same `Inhabited` default
-      -- the total read returned. The producer's one-per-slot length is
+      -- The fill's positions run below the fresh window's length, one epoch of fresh
+      -- proposers, and the producer's one-per-slot length is
       -- `getBeaconProposerIndices_size` (`Proofs/Fulu/EpochProcessing.lean`; the body
-      -- cannot cite it across the import cycle). Stage 11's bounded `shiftWindow` takes
-      -- the bound itself.
-      (fun k => if h : k < newProposers.size then newProposers[k]'h else 0)) }
+      -- cannot cite it across the import cycle). But `shiftWindow`'s `fill` argument is
+      -- `Nat → α` with no bound on `k`, and the stage-11 plan (WS-429) bounds only the
+      -- kept-prefix read, so no rule-4 source carries the read's bound here. The read
+      -- stays total, recorded for the close-out (WS-229): it needs a bounded `fill`
+      -- (`(k : Nat) → k < m - keep → α`) in `shiftWindow` together with the producer
+      -- length.
+      (fun k => newProposers[k]!)) }
 
 end
 
