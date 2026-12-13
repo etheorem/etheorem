@@ -54,8 +54,10 @@ def elabFork : CommandElab := fun stx => do
   -- `(" from " ident)?` elaborates to a null node: empty when absent, the
   -- `from` atom plus the parent ident when present.
   let fromArgs := stx[2].getArgs
+  -- `h : fromArgs.size = 2` bounds the read of the parent ident at index 1.
   let parent? : Option Name :=
-    if fromArgs.size == 2 then some (forkNs.getPrefix ++ fromArgs[1]!.getId) else none
+    if h : fromArgs.size = 2 then some (forkNs.getPrefix ++ (fromArgs[1]'(by omega)).getId)
+    else none
   modifyEnv (recordLineage · forkNs parent?)
 
 /-! ## Capture keying
@@ -257,11 +259,13 @@ every inherited function that reads the old name. -/
 private def diffFieldGaps (parent child : Array Name) : Option (Array Nat) := do
   let mut gaps : Array Nat := #[]
   let mut j : Nat := 0
-  for i in [0:parent.size] do
-    if j < child.size then
-      if parent[i]! == child[j]! then
+  -- `hi : i ∈ [0:parent.size]` gives `hi.upper : i < parent.size`, and the `hj` test
+  -- bounds the child cursor, so both reads are proof-carrying.
+  for hi : i in [0:parent.size] do
+    if hj : j < child.size then
+      if parent[i]'hi.upper == child[j] then
         j := j + 1
-      else if appearsFrom parent child[j]! (i + 1) then
+      else if appearsFrom parent child[j] (i + 1) then
         gaps := gaps.push i
       else
         -- A replacement or an insertion: no mask expresses it.
