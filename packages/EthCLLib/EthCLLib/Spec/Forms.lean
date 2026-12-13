@@ -54,8 +54,10 @@ def elabFork : CommandElab := fun stx => do
   -- `(" from " ident)?` elaborates to a null node: empty when absent, the
   -- `from` atom plus the parent ident when present.
   let fromArgs := stx[2].getArgs
+  -- `h : fromArgs.size = 2` bounds the read of the parent ident at index 1.
   let parent? : Option Name :=
-    if fromArgs.size == 2 then some (forkNs.getPrefix ++ fromArgs[1]!.getId) else none
+    if h : fromArgs.size = 2 then some (forkNs.getPrefix ++ (fromArgs[1]'(by omega)).getId)
+    else none
   modifyEnv (recordLineage · forkNs parent?)
 
 /-! ## Capture keying
@@ -175,7 +177,7 @@ def emitContainer (mods : TSyntax ``Parser.Command.declModifiers) (nameId : Iden
 
 /-- Emit a non-SSZ structure: a `[Preset]`-parameterized `structure` with no SSZ
 derive, plus any extra `binders` the author wrote (e.g. the fork-choice `Store`'s
-`(map : MapKind) [HasherTag]`). Used for the fork-choice `Store`, `FcNode`,
+`(map : MapKind)`). Used for the fork-choice `Store`, `FcNode`,
 `LatestMessage`. -/
 def emitStruct (mods : TSyntax ``Parser.Command.declModifiers) (nameId : Ident)
     (binders : Array (TSyntax ``Lean.Parser.Term.bracketedBinder))
@@ -257,11 +259,13 @@ every inherited function that reads the old name. -/
 private def diffFieldGaps (parent child : Array Name) : Option (Array Nat) := do
   let mut gaps : Array Nat := #[]
   let mut j : Nat := 0
-  for i in [0:parent.size] do
-    if j < child.size then
-      if parent[i]! == child[j]! then
+  -- `hi : i ∈ [0:parent.size]` gives `hi.upper : i < parent.size`, and the `hj` test
+  -- bounds the child cursor, so both reads are proof-carrying.
+  for hi : i in [0:parent.size] do
+    if hj : j < child.size then
+      if parent[i]'hi.upper == child[j] then
         j := j + 1
-      else if appearsFrom parent child[j]! (i + 1) then
+      else if appearsFrom parent child[j] (i + 1) then
         gaps := gaps.push i
       else
         -- A replacement or an insertion: no mask expresses it.
@@ -355,7 +359,7 @@ def elabForkcontainer : CommandElab := fun stx => do
 /-- `forkstruct Name <binders> where <fields>`: declare a non-SSZ structure and
 capture it (with its extra binders) for per-fork replay. The binders let a struct
 carry parameters beyond the auto `[Preset]`, e.g. the fork-choice `Store`'s
-`(map : MapKind) [HasherTag]`. -/
+`(map : MapKind)`. -/
 scoped syntax (name := forkstructCmd)
   declModifiers "forkstruct " ident (ppSpace bracketedBinder)* " where " Parser.Command.structFields : command
 
