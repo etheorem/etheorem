@@ -557,7 +557,7 @@ private def hezeOnIl (c : Config) (intoSlotMs : CLUint64) : HezeIlOutcome :=
   match (getForkchoiceStore (map := treeMap) state anchorBlock,
       getInclusionListCommittee (StoreTransition := Except StoreTransitionError) state 0) with
   | (.ok store0, .ok committee) =>
-    let validatorIndex := vget committee 0
+    let validatorIndex := vget committee 0 (by decide)
     let signed : SignedInclusionList :=
       { message :=
           { slot := 0, validatorIndex := validatorIndex, dependentRoot := anchorRoot,
