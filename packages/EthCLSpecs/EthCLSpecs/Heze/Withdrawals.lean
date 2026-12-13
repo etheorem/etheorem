@@ -23,9 +23,11 @@ inherit isPartiallyWithdrawable
 inherit isEligibleForPartialWithdrawals
 
 /-- `addressOf` over `Heze.Validator`: the 20-byte execution address in the validator's
-withdrawal credentials. Restated (a plain `def` rather than an inheritable `forkdef`). -/
+withdrawal credentials. Restated (a plain `def` rather than an inheritable `forkdef`).
+Each read is proof-carrying: `12 + i.val` runs below the credentials' 32 bytes for every
+`i : Fin 20`, so the bound is `omega` at the read, as in Fulu's and Gloas's `addressOf`. -/
 def addressOf (v : Validator) : ExecutionAddress :=
-  Vector.ofFn (fun i : Fin 20 => vget v.withdrawalCredentials (12 + i.val))
+  Vector.ofFn (fun i : Fin 20 => v.withdrawalCredentials[12 + i.val]'(by omega))
 
 /-- `get_balance_after_withdrawals` over `Heze.State` (`capella/beacon-chain.md:411-421`): the
 balance net of any already-queued withdrawals for `vi`. Restated (a plain `def` rather than a

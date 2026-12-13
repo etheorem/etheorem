@@ -203,8 +203,13 @@ forkdef getInclusionListBits (store : InclusionListStore map)
     (dependentRoot : Root) (onlyTimely : Bool := true) :
     Bitvector Const.inclusionListCommitteeSize :=
   let validatorIndices := (countedInclusionLists store slot dependentRoot onlyTimely).map (·.1)
-  (List.range Const.inclusionListCommitteeSize).foldl
-    (fun bits i => bitSet bits i (validatorIndices.contains (vget committee i))) default
+  -- The committee positions: the fold runs over `List.finRange`, the positions
+  -- `range(INCLUSION_LIST_COMMITTEE_SIZE)` in order, so each position is a
+  -- `Fin` of the committee's length and the read carries its bound.
+  (List.finRange Const.inclusionListCommitteeSize).foldl (init := default)
+    (fun (bits : Bitvector Const.inclusionListCommitteeSize)
+        (i : Fin Const.inclusionListCommitteeSize) =>
+      bitSet bits i (validatorIndices.contains (committee[i.val]'(by omega))))
 
 /-- `is_inclusion_list_bits_inclusive(store, committee, slot, dependent_root,
 inclusion_list_bits, only_timely=True)` (`consensus-specs/specs/heze/inclusion-list.md:156-171`):
