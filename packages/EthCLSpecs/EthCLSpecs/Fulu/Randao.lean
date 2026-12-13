@@ -15,14 +15,16 @@ namespace EthCLSpecs.Fulu
 
 state_section
 
-/-- `get_randao_mix(state, epoch)`. The index is always in range
-(`< EPOCHS_PER_HISTORICAL_VECTOR`), so the total `vget` read suffices. The modulo is the
-pyspec's checked `Epoch` operation, so it binds (`SPEC_ARITHMETIC.md` §4.3); the
-underlying-value projection feeds the total read, the use the mod bound permits (§4.5). -/
+/-- `get_randao_mix(state, epoch)`. The modulo is the pyspec's checked `Epoch` operation, so
+it binds (`SPEC_ARITHMETIC.md` §4.3). `CLUint64.modFin` raises where `%` raises and returns
+the remainder as a `Fin` below `EPOCHS_PER_HISTORICAL_VECTOR`, the length of
+`state.randao_mixes`, so the read carries its bound (§4.5). -/
 forkdef getRandaoMix (epoch : Epoch) : StateTransition Bytes32 := do
   let state ← get
-  let idx ← epoch % Const.epochsPerHistoricalVectorC
-  return vget state.randaoMixes idx.toPlainNat
+  let idx ← CLUint64.modFin epoch Const.epochsPerHistoricalVectorC
+  -- The divisor view's plain value is the vector length (`ofNatLT_toPlainNat`).
+  return state.randaoMixes[idx.val]'(by
+    simpa [Const.epochsPerHistoricalVectorC, CLUint64.ofNatLT_toPlainNat] using idx.isLt)
 
 end
 

@@ -317,10 +317,11 @@ forkdef getHead (store : Store map) : StoreTransition Root := do
   fuelLoop ((FcMap.keys store.blocks).length + 1) store.justifiedCheckpoint.root
       store.justifiedCheckpoint.root fun head => do
     let children := (getNodeChildren store head).filter nodes.contains
-    if children.isEmpty then pure (.done head)
+    if hEmpty : children.isEmpty then pure (.done head)
     else
-      -- `children[0]!` is structural: this branch runs only for a nonempty `children`.
-      let best ← children.foldlM (init := children[0]!) (betterOf store)
+      -- This branch runs only for a nonempty `children`, so `hEmpty` bounds `children[0]`.
+      let best ← children.foldlM (init := children[0]'(by
+        simpa [Array.isEmpty_iff_size_eq_zero, Nat.pos_iff_ne_zero] using hEmpty)) (betterOf store)
       pure (.next best)
 where
   /-- The better of two candidate heads under the phase0 `(weight, root)` ordering:

@@ -615,6 +615,9 @@ Allowed:
   first, and the product then cannot leave the range.
 - **A raw operator behind a proof.** An index reduced modulo a positive preset length needs no
   test. The site must carry the proof, as `vmodGet` does through `ValidModulus`.
+- **A checked modulo that returns its bound.** `CLUint64.modFin` raises where `%` raises,
+  with the same fault. It returns the remainder as a `Fin` below the divisor, so a
+  ring-buffer read such as `slashings[epoch % EPOCHS_PER_SLASHINGS_VECTOR]` carries its bound.
 
 Forbidden:
 
