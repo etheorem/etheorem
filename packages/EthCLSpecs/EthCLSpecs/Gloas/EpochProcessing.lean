@@ -406,8 +406,9 @@ forkdef processBuilderPendingPayments : StateTransition Unit := do
   modifyState fun state =>
     { state with
         builderPendingPayments :=
+          -- The window holds `2 * SLOTS_PER_EPOCH` payments: one epoch kept, one shifted.
           shiftWindow state.builderPendingPayments Const.slotsPerEpoch Const.slotsPerEpoch
-            (fun _ => empty) }
+            (fun _ => empty) (by omega) }
 
 /-- `compute_ptc` (EIP-7732, `gloas/beacon-chain.md:1266-1282`): the payload-timeliness committee for
 `slot`, with possible duplicates. Concatenate every beacon committee for the slot in
@@ -461,19 +462,26 @@ forkdef processPtcWindow : StateTransition Unit := do
   -- range end, where `Slot(slot)` cannot fault. Lean forms each slot as the checked
   -- `start_slot + i`. That add cannot fault either, since `i < SLOTS_PER_EPOCH` keeps it below
   -- the range end just bound.
-  let fresh : Array (Vector ValidatorIndex Const.ptcSize) ← liftErr
-    ((Array.range Const.slotsPerEpoch).mapM (fun i => do
+  -- `Vector.mapM` runs the same calls in the same order, and its result holds
+  -- `SLOTS_PER_EPOCH` committees in its type, the bound of the refill read below.
+  let fresh : Vector (Vector ValidatorIndex Const.ptcSize) Const.slotsPerEpoch ← liftErr
+    ((Vector.range Const.slotsPerEpoch).mapM (fun i => do
       let slot ← startSlot + i
       computePtc state slot))
 
   modifyState fun state =>
     { state with
         ptcWindow :=
-          -- `keep` is the window minus the shifted-out epoch:
-          -- `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH`.
+          -- The window holds `(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` slots. `keep` is
+          -- the window minus the shifted-out epoch, `(MIN_SEED_LOOKAHEAD + 1) *
+          -- SLOTS_PER_EPOCH`, so the refill offset `k` runs below one epoch and the kept
+          -- prefix read forward by one epoch fits. `Nat.add_mul` splits each product for
+          -- `omega`.
           shiftWindow state.ptcWindow Const.slotsPerEpoch
             ((Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch)
-            (fun k => fresh[k]!) }
+            (fun k => fresh[k.val]'(Nat.lt_of_lt_of_eq k.isLt (by
+              rw [Nat.add_mul, Nat.add_mul]; omega)))
+            (by rw [Nat.add_mul, Nat.add_mul]; omega) }
 
 end
 

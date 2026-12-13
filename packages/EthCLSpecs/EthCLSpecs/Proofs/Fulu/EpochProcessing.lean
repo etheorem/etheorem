@@ -5,14 +5,13 @@ import EthCLSpecs.Fulu.EpochProcessing
 
 `processProposerLookahead` refills the tail of the proposer lookahead with
 `getBeaconProposerIndices`' array, keyed by the fill offset `shiftWindow` hands it. That
-fill read stays total in the body: `shiftWindow`'s `fill` argument is `Nat → α` with no
-bound on `k`, and the stage-11 plan (WS-429) bounds only the kept-prefix read, so the read
-is recorded for the close-out (WS-229) until `fill` takes its bound. This module states the
-producer half of that future proof: `getBeaconProposerIndices_size` says the array holds
-exactly one proposer per slot, `SLOTS_PER_EPOCH` entries, whatever the state, so a bounded
-`fill` would read in range at every position. The body cannot cite this module (it would
-close the import cycle), so the theorem is the recorded justification, and the smoke gate
-is the behavioral check.
+offset is a `Fin SLOTS_PER_EPOCH`, so it carries its bound. The array has no length in its
+type, so the fill read stays total in the body, recorded for the close-out (WS-229). This
+module states the producer half of that read's bound: `getBeaconProposerIndices_size`
+says the array holds exactly one proposer per slot, `SLOTS_PER_EPOCH` entries, whatever
+the state, so the fill reads in range at every offset. The body cannot cite this module
+(it would close the import cycle), so the theorem is the recorded justification, and the
+smoke gate is the behavioral check.
 
 `computeProposerIndices` builds the array in two `mapM` passes over `Array.range
 SLOTS_PER_EPOCH`, and a successful `mapM` preserves its input's length, so the theorem is
@@ -94,9 +93,8 @@ theorem computeProposerIndices_size [Preset] [HasherTag] :
 
 /-- `get_beacon_proposer_indices` returns one proposer per slot: a successful run holds
 exactly `SLOTS_PER_EPOCH` entries, whatever the state. This is the producer half of the
-proposer-lookahead fill read's bound: the fill's positions run below one epoch's worth of
-fresh proposers, so once `shiftWindow`'s `fill` argument carries its bound (WS-429 scope,
-or the WS-229 record), the read is in range at every position. -/
+proposer-lookahead fill read's bound: `shiftWindow` hands the fill an offset below one
+epoch, so the read is in range at every offset. -/
 theorem getBeaconProposerIndices_size [Preset] [HasherTag] :
     ∀ (state : BeaconState) (epoch : Epoch) (arr : Array ValidatorIndex),
       getBeaconProposerIndices state epoch = Except.ok arr →

@@ -613,16 +613,16 @@ forkdef processProposerLookahead : StateTransition Unit := do
   -- forward by one epoch; the last `SLOTS_PER_EPOCH` slots take the fresh proposers.
   set { state with proposerLookahead :=
     (shiftWindow old Const.slotsPerEpoch (Const.minSeedLookahead.toPlainNat * Const.slotsPerEpoch)
-      -- The fill's positions run below the fresh window's length, one epoch of fresh
-      -- proposers, and the producer's one-per-slot length is
-      -- `getBeaconProposerIndices_size` (`Proofs/Fulu/EpochProcessing.lean`; the body
-      -- cannot cite it across the import cycle). But `shiftWindow`'s `fill` argument is
-      -- `Nat → α` with no bound on `k`, and the stage-11 plan (WS-429) bounds only the
-      -- kept-prefix read, so no rule-4 source carries the read's bound here. The read
-      -- stays total, recorded for the close-out (WS-229): it needs a bounded `fill`
-      -- (`(k : Nat) → k < m - keep → α`) in `shiftWindow` together with the producer
-      -- length.
-      (fun k => newProposers[k]!)) }
+      -- The fill's offset `k` runs below one epoch, the fresh window's length. The
+      -- producer's one-per-slot length is `getBeaconProposerIndices_size`
+      -- (`Proofs/Fulu/EpochProcessing.lean`), which the body cannot cite across the import
+      -- cycle, and `getBeaconProposerIndices` returns an `Array` with no length in its
+      -- type. So no rule-4 source carries the read's bound here, and the read stays total,
+      -- recorded for the close-out (WS-229).
+      (fun k => newProposers[k.val]!)
+      -- The window holds `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH` slots, so the kept
+      -- prefix read forward by one epoch fits: `Nat.add_mul` splits the product for `omega`.
+      (by rw [Nat.add_mul]; omega)) }
 
 end
 
