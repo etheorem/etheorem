@@ -4,7 +4,7 @@ import EthCLSpecs.Gloas.EpochProcessing
 /-!
 # `EthCLSpecs.Proofs.Gloas.GetPtc`: the `get_ptc` else-branch offset bound
 
-`EthCLSpecs.Gloas.getPtc` (`Gloas/Operations.lean:595-655`) reads the cached
+`EthCLSpecs.Gloas.getPtc` (`Gloas/Operations.lean:595-665`) reads the cached
 Payload Timeliness Committee for a slot out of the `ptcWindow` ring buffer. Its
 `if`-branch (a slot in the previous epoch) reads through `vmodGet`, already
 proof-carrying and safe by construction. Its `else`-branch computes the offset
@@ -27,11 +27,14 @@ index-correctness scope.
 the guard has the `Nat` equality, and the statement needs no `Checked` value.
 
 `getPtcElseOffset` names the else-branch offset's plain value — the same
-quantity the body's proof-carrying read consumes. The bounds below imply
-fault-freedom of the offset arithmetic at the real presets (`SLOTS_PER_EPOCH` of
-8 or 32 keeps `3 * SLOTS_PER_EPOCH` far below `2^64`), but the statements here
-are the plain-`Nat` bounds only and do not claim fault-freedom for an arbitrary
-preset whose `SLOTS_PER_EPOCH` approaches `2^63`.
+quantity the body's proof-carrying read consumes. The body itself keeps the
+pyspec's checked `uint64` chain for that offset, so at a preset whose arithmetic
+overflows it raises exactly where the pyspec raises; the bounds here are the
+read's index-correctness, not that raise set. They imply fault-freedom of the
+offset arithmetic at the real presets (`SLOTS_PER_EPOCH` of 8 or 32 keeps
+`3 * SLOTS_PER_EPOCH` far below `2^64`), but the statements are the plain-`Nat`
+bounds only and do not claim fault-freedom for an arbitrary preset whose
+`SLOTS_PER_EPOCH` approaches `2^63`.
 
 No mathlib needed; every step is a `UInt64`/`Nat` bridging lemma from Lean's
 core `Init.Data.UInt`, the proved-total divisor laws (`divPos_toPlainNat`), plus
@@ -57,8 +60,9 @@ theorem computeEpochAtSlot_toPlainNat [Preset] (slot : Slot) :
 
 /-- Names `getPtc`'s `else`-branch index into `ptcWindow`
 (`Gloas/Operations.lean`'s checked chain `(epoch - stateEpoch + 1) * spe +
-slot % spe`, read back as a `Nat`), so `getPtcElseOffset_lt_next_slot` states
-the bound over one named quantity instead of repeating the arithmetic. -/
+slot % spe`, whose plain value the body's proof-carrying read consumes), so
+`getPtcElseOffset_lt_next_slot` states the bound over one named quantity instead
+of repeating the arithmetic. -/
 def getPtcElseOffset [Preset] (slot curSlot : Slot) : Nat :=
   ((computeEpochAtSlot slot).toPlainNat - (computeEpochAtSlot curSlot).toPlainNat + 1)
     * slotsPerEpoch + slot.toPlainNat % slotsPerEpoch

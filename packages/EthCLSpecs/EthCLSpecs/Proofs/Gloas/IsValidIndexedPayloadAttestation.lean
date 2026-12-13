@@ -1,11 +1,10 @@
 import EthCLSpecs.Gloas.Operations
-import SizzLean.Proofs.ProgressiveListMap
 
 /-!
 # `EthCLSpecs.Proofs.Gloas.IsValidIndexedPayloadAttestation`: a two-layer characterization
 
 An exact backend-generic characterization of
-`EthCLSpecs.Gloas.isValidIndexedPayloadAttestation` (`Gloas/Operations.lean:676-706`).
+`EthCLSpecs.Gloas.isValidIndexedPayloadAttestation` (`Gloas/Operations.lean:686-716`).
 
 **Layer 1** (`isValidIndexedPayloadAttestation_eq_true_iff_checks`) restates the
 function's `if` / `||` / `!` control flow as a plain conjunction, one conjunct per
@@ -17,18 +16,18 @@ gates into named propositions: non-empty, adjacent nondecreasing, every index in
 range, and the configured `[CryptoBackend]` returning `true` on the exact pubkey
 array, signing root, domain, and epoch the implementation computes.
 
-**Why Layer 2's in-range gate binds a proof.** The implementation reads each pubkey
-with `validators[i.toPlainNat]!`, which silently yields `default` past the end of the
-registry. Layer 2 states the in-range gate as `∃ hRange : ∀ i ∈ idx, …`, so the
-bound is in scope for the signature conjunct, whose pubkey array is then built by
-`Array.attach` with genuine in-bounds proofs. No `!` survives into the semantic
-statement, and the reading is unconditional. The `∃` is invisible in use: callers
-still build the whole right-hand side with `⟨h1, h2, h3, h4⟩` and still project the
-bound out with `.2.2.1`, since a `Prop`-valued binder is proof-irrelevant.
-
-Layer 1 keeps `validators[i.toPlainNat]!` on purpose. Mirroring the implementation's
-literal gates is that layer's entire job, and the implementation panics-by-default
-there.
+**Why the in-range gate binds a proof.** The implementation gates the signature
+check on the named range test `idx.all (·.toPlainNat < validators.size)` — where
+the pyspec's `state.validators[i]` read raises `IndexError` past the registry,
+the function returns `false` — then binds the fact that test proves and reads
+each pubkey through `Array.attach` with it, so every read is proof-carrying and
+no total `!` survives anywhere in the body. Layer 1 mirrors those literal gates,
+its signature conjunct restating the body's own bound as
+`∃ hRange : ∀ i ∈ idx, …`. Layer 2 folds the in-range gate and the signature
+conjunct into that single `∃`, so the bound stays in scope for the pubkey array
+the conjunct builds. The `∃` is invisible in use: callers still build the whole
+right-hand side with `⟨h1, h2, h3, h4⟩` and still project the bound out with
+`.2.2.1`, since a `Prop`-valued binder is proof-irrelevant.
 
 Statements bind plain `BeaconState` values. The Gloas `State` is that type, so the
 state readers and the spec functions take `state` itself, and the reads spell
@@ -50,7 +49,6 @@ open EthCLSpecs.Gloas (Preset ValidatorIndex BeaconState)
 open EthCLSpecs.Gloas.Const (domainPtcAttester)
 open EthCLSpecs.Gloas
   (IndexedPayloadAttestation isValidIndexedPayloadAttestation getDomain computeEpochAtSlot)
-open SizzLean.Proofs (progressiveListMap_getElem!_eq_attachMap)
 
 /-! ## Layer 1: the literal characterization -/
 

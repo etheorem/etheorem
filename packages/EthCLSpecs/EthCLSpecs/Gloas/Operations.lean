@@ -617,18 +617,28 @@ forkdef getPtc (state : State) (slot : Slot) :
     -- also returns the bound the offset read below consumes. The condition reads on the
     -- plain values the chain computes on (the `computeCommittee` form): past the checked
     -- add, the checked and plain conditions agree, so the reject class, descriptor
-    -- position, and reject set stay the pyspec's.
-    let hLookahead ← assertH (epoch.toPlainNat ≤ stateEpoch.toPlainNat +
-      Const.minSeedLookahead.toPlainNat)
+    -- position, and reject set stay the pyspec's. The condition sits on one source line,
+    -- so the reprinted descriptor carries it whole.
+    let hLookahead ← assertH (epoch.toPlainNat ≤ stateEpoch.toPlainNat + Const.minSeedLookahead.toPlainNat)
     -- `Uint64(epoch - state_epoch + 1) * SLOTS_PER_EPOCH + slot % SLOTS_PER_EPOCH`: the
-    -- offset. The `slot % SLOTS_PER_EPOCH` remainder takes the proved-total divisor view
-    -- (§4.2), so it reads back below `SLOTS_PER_EPOCH`; with the branch guard putting
-    -- `state_epoch` below `epoch` and the assert above capping the difference at
-    -- `MIN_SEED_LOOKAHEAD`, the offset lands inside the
-    -- `(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` window by construction — the spec's own
-    -- `IndexError` on this subscript is unreachable rather than unmodeled. The checked
-    -- chain's steps (`epoch - state_epoch`, `+ 1`, `* SLOTS_PER_EPOCH`, `+ slot % …`)
-    -- cannot fault past the assert, so the plain computation names the same index.
+    -- offset, as the pyspec's checked `uint64` chain with every step bound in spec order —
+    -- the `Uint64(...)` cast strips the epoch unit, so the product keeps the `Slot` unit
+    -- and the index sum is the checked `Slot` add (§3.4); the `slot % SLOTS_PER_EPOCH`
+    -- remainder takes the proved-total divisor view (§4.2), so it reads back below
+    -- `SLOTS_PER_EPOCH`. The binds are the raise set: at a preset whose
+    -- `MIN_SEED_LOOKAHEAD` or epoch difference overflows a step, the chain raises exactly
+    -- where the pyspec raises, instead of reading at an offset the pyspec never formed.
+    -- Past the chain, the read consumes the plain offset it computes
+    -- (`sub_value` / `add_value` / `mul_value`): the branch guard puts `state_epoch`
+    -- below `epoch` and the assert above caps the difference at `MIN_SEED_LOOKAHEAD`, so
+    -- the offset lands inside the `(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` window by
+    -- construction — the spec's own `IndexError` on this subscript is unreachable rather
+    -- than unmodeled.
+    let diff ← epoch - stateEpoch
+    let offset ← diff + 1
+    let _scaled ← offset * Const.slotsPerEpochC
+    let slotIdx := slot % Const.slotsPerEpochDiv
+    let _idx ← _scaled + slotIdx
     have hMod : (slot % Const.slotsPerEpochDiv).toPlainNat < Const.slotsPerEpoch := by
       rw [show (slot % Const.slotsPerEpochDiv) =
         CLUint64.modPos slot Const.slotsPerEpochDiv from rfl,
