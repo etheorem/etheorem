@@ -68,7 +68,7 @@ forkdef applyPendingDeposit (deposit : PendingDeposit) : StateTransition Unit :=
   match validatorIndexByPubkey? state deposit.pubkey with
   | some vi =>
       -- `ValidatorIndex(validator_pubkeys.index(deposit.pubkey))`: the pyspec's checked cast.
-      let index ← CLUint64.ofNat? vi
+      let index ← CLUint64.ofNat? vi.val
       set (← increaseBalance state index deposit.amount)
   | none    =>
       if isValidDepositSignature deposit.pubkey deposit.withdrawalCredentials deposit.amount deposit.signature then

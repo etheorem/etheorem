@@ -361,7 +361,7 @@ forkdef processWithdrawalRequest (wr : WithdrawalRequest) : StateTransition Unit
     | none => pure ()
     | some idxN =>
       -- `index = ValidatorIndex(validator_pubkeys.index(request_pubkey))`: the checked cast.
-      let index ← CLUint64.ofNat? idxN
+      let index ← CLUint64.ofNat? idxN.val
       let validator ← sszGetIdx state.validators index
       let correctCred := hasExecutionWithdrawalCredential validator
       let correctSource := vecSliceEq validator.withdrawalCredentials 12 wr.sourceAddress 0 20
@@ -406,7 +406,8 @@ forkdef isValidSwitchToCompoundingRequest (state : State) (req : ConsolidationRe
   else match validatorIndexByPubkey? state req.sourcePubkey with
     | none => false
     | some si =>
-      let validator := state.validators[si]!
+      -- `si : Fin state.validators.size` carries the registry bound from the scan.
+      let validator := state.validators[si]
       if !(vecSliceEq validator.withdrawalCredentials 12 req.sourceAddress 0 20) then false
       else if !hasEth1WithdrawalCredential validator then false
       else if !isActiveValidator validator (currentEpochOf state) then false
@@ -421,7 +422,7 @@ forkdef processConsolidationRequest (req : ConsolidationRequest) : StateTransiti
     match validatorIndexByPubkey? state req.sourcePubkey with
     | some si =>
       -- `source_index = ValidatorIndex(validator_pubkeys.index(…))`: the checked cast.
-      let sourceIndex ← CLUint64.ofNat? si
+      let sourceIndex ← CLUint64.ofNat? si.val
       switchToCompoundingValidator sourceIndex
     | none    => pure ()
   -- Request-level gates: distinct source/target, queue room, churn capacity.
@@ -433,8 +434,8 @@ forkdef processConsolidationRequest (req : ConsolidationRequest) : StateTransiti
     | some srcN, some tgtN =>
       -- The two checked `ValidatorIndex(…)` casts, then the two registry reads, in the
       -- pyspec's order (`fulu/minimal.py:6392-6395`).
-      let sourceIndex ← CLUint64.ofNat? srcN
-      let targetIndex ← CLUint64.ofNat? tgtN
+      let sourceIndex ← CLUint64.ofNat? srcN.val
+      let targetIndex ← CLUint64.ofNat? tgtN.val
       let src ← sszGetIdx state.validators sourceIndex
       let tgt ← sszGetIdx state.validators targetIndex
       let correctCred := hasExecutionWithdrawalCredential src

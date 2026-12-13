@@ -467,7 +467,7 @@ A port of the `process_pending_deposits` scan in `processPendingDeposits`
 -- before
         match validatorIndexByPubkey? state deposit.pubkey with
         | some vi =>
-          let validator := state.validators[vi]!
+          let validator := state.validators[vi]
           if validator.withdrawableEpoch < nextEpoch then
             applyPendingDeposit deposit; return cont processed postpone
           else if validator.exitEpoch < Const.farFutureEpoch then
@@ -497,7 +497,7 @@ that shape reads the validator once and writes the churn check once:
     let (isValidatorExited, isValidatorWithdrawn) :=
       match validatorIndexByPubkey? state deposit.pubkey with
       | some vi =>
-        let validator := state.validators[vi]!
+        let validator := state.validators[vi]
         (decide (validator.exitEpoch < Const.farFutureEpoch),
           decide (validator.withdrawableEpoch < nextEpoch))
       | none => (false, false)

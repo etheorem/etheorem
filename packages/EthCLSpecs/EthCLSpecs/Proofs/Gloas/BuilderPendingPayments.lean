@@ -7,7 +7,7 @@ import SizzLean.Proofs.ProgressiveListPush
 /-!
 # `EthCLSpecs.Proofs.Gloas.BuilderPendingPayments`: the builder-payment epoch substep
 
-`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:377-395`)
+`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:378-396`)
 computes the quorum threshold, then modifies two fields sequentially within one state
 transition. This file characterizes the whole transition as one value. When
 `builderPaymentQuorum preState` succeeds, the run on `preState` returns `preState` with

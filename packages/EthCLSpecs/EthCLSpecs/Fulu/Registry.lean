@@ -56,16 +56,23 @@ forkdef getEligibleValidatorIndices (state : State) : Checked (Array ValidatorIn
     else pure out
 
 /-- The registry index of the first validator whose `pubkey` equals `pk`, or `none` when no
-validator carries that pubkey. The single home for the
-`state.validators.findIdx? (·.pubkey == …)` scan of the pending-deposit,
-withdrawal-request, consolidation-request, and sync-aggregate paths. Returns the plain `Nat`
-position `findIdx?` produces. Most callers need the index in two forms in the same branch: a
-`Nat` to read the registry or a parallel list, and a `ValidatorIndex` to hand a balance or exit
-mutator. A call site that needs the `ValidatorIndex` forms the pyspec's checked
+validator carries that pubkey. The single home for the `validator_pubkeys.index(pubkey)` scan
+of the pending-deposit, withdrawal-request, consolidation-request, and sync-aggregate paths.
+
+The position comes back as a `Fin state.validators.size`, so it carries its registry bound
+(Approach B of `FUTURE_WORK.md`). Lean core's `Array.findFinIdx?` proves the bound once, at the
+scan. A caller reads `state.validators[vi]` with no further proof, and a caller that needs the
+plain `Nat` takes `vi.val`. `Proofs/Fulu/Registry.lean` states that `vi.val` is the position
+`findIdx?` returns. A call site that needs a `ValidatorIndex` forms the pyspec's checked
 `ValidatorIndex(...)` cast itself (`CLUint64.ofNat?`), so only the scan and the pubkey key
-live here. -/
-forkdef validatorIndexByPubkey? (state : State) (pk : BLSPubkey) : Option Nat :=
-  state.validators.findIdx? (·.pubkey == pk)
+live here.
+
+`state.validators.size` and `state.validators.toArray.size` are the same term after the
+`abbrev`s unfold (`SSZList` in Fulu, `ProgressiveList` in Gloas and Heze), so the scan's
+`Fin` has the declared type in every fork that inherits this body. -/
+forkdef validatorIndexByPubkey? (state : State) (pk : BLSPubkey) :
+    Option (Fin state.validators.size) :=
+  state.validators.toArray.findFinIdx? (·.pubkey == pk)
 
 end
 
