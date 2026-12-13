@@ -50,10 +50,13 @@ before its first `compute_shuffled_index` call. The `index_count = 0` branch bel
 returns the empty permutation, which `computeCommittee` forms for an empty registry and never
 reads. -/
 forkdef computeShuffledPermutation (indexCount : Nat) (seed : ByteArray) : Array Nat :=
-  if indexCount == 0 then #[]
+  if hEmpty : indexCount = 0 then #[]
   else
-    (List.finRange Const.shuffleRoundCount).foldl
-      (fun indices round =>
+    -- Each round's array is a `Vector (Fin indexCount) indexCount`: the length and every
+    -- entry's bound live in the type, so the reads below need no default, and
+    -- `computeCommittee` reads the returned positions with proofs.
+    let shuffled := (List.finRange Const.shuffleRoundCount).foldl
+      (fun (indices : Vector (Fin indexCount) indexCount) round =>
         -- Each round mixes in a fresh seed byte and draws the swap pivot. The byte is
         -- `uint_to_bytes(Uint8(current_round))`: the checked width-8 narrowing, built
         -- proof-carrying because `round < shuffleRoundCount ≤ 2 ^ 8` (the preset premise).
@@ -63,21 +66,26 @@ forkdef computeShuffledPermutation (indexCount : Nat) (seed : ByteArray) : Array
         let seedRound := seed.push roundByte.val
         let pivot := (le8 (sha seedRound)) % indexCount
 
-        -- Rebuild every slot independently: swap to `flip`, or keep `cur`. Both `!` reads
-        -- are structural: every round's array has `indexCount` entries, so `indices[i]` is
-        -- in range, and `source` is a 32-byte digest read at `(position % 256) / 8 < 32`.
-        Array.ofFn (n := indexCount) (fun i : Fin indexCount =>
-          let cur := indices[i.val]!
-          let flip := (pivot + indexCount - cur) % indexCount
-          let position := Nat.max cur flip
+        -- Rebuild every slot independently: swap to `flip`, or keep `cur`. `indices[i]`
+        -- reads at a `Fin indexCount`, so the vector's length bounds it. `flip` is a
+        -- `% indexCount` value, below `indexCount` because `indexCount ≠ 0` here.
+        Vector.ofFn (fun i : Fin indexCount =>
+          let cur := indices[i]
+          let flip : Fin indexCount := ⟨(pivot + indexCount - cur.val) % indexCount,
+            Nat.mod_lt _ (Nat.pos_of_ne_zero hEmpty)⟩
+          let position := Nat.max cur.val flip.val
           -- One bit of the round's hash stream decides the swap: hash the seed with
           -- the high bytes of `position`, then read bit `position % 8` of the byte at
-          -- `(position % 256) / 8`. A set bit moves this slot to `flip`.
+          -- `(position % 256) / 8`. A set bit moves this slot to `flip`. The digest is
+          -- 32 bytes (`sha_size`), and `(position % 256) / 8 < 32`.
           let source := sha (seedRound ++ u32leBytes (position / 256))
-          let byteVal := (source.get! ((position % 256) / 8)).toNat
+          let byteVal := (source[(position % 256) / 8]'(by
+            rw [EthCLLib.Spec.sha_size]; omega)).toNat
           let bit := (byteVal >>> (position % 8)) % 2
           if bit == 1 then flip else cur))
-      (Array.ofFn (n := indexCount) (fun i : Fin indexCount => i.val))
+      (Vector.ofFn (n := indexCount) (fun i : Fin indexCount => i))
+    -- The pyspec's `Sequence[Uint64]` positions: the plain values of the `Fin` entries.
+    (shuffled.map Fin.val).toArray
 
 /-! ## Seeds and committee counts -/
 
@@ -145,6 +153,21 @@ forkdef computeCommittee (indices : Array ValidatorIndex) (seed : Bytes32) (inde
   -- The shuffle takes the registry length as its structural `Nat` count (see
   -- `computeShuffledPermutation`).
   let perm := computeShuffledPermutation indices.size seed
+  -- The shuffle's two structural facts, proved by unfolding the shuffle: it returns one
+  -- position per index, and every position is below `len(indices)`. The proofs name the
+  -- shuffle unqualified, so a child fork's replay proves them for its own shuffle.
+  have hPermSize : perm.size = indices.size := by
+    show (computeShuffledPermutation indices.size seed).size = indices.size
+    unfold computeShuffledPermutation
+    split <;> simp_all
+  have hPermLt : ∀ p ∈ perm, p < indices.size := by
+    show ∀ p ∈ computeShuffledPermutation indices.size seed, p < indices.size
+    unfold computeShuffledPermutation
+    split
+    · simp
+    · simp only [Vector.mem_toArray_iff, Vector.mem_map]
+      rintro p ⟨q, -, rfl⟩
+      exact q.isLt
   -- `toPlainNat`: `range(start, end)` iterates plain positions between two nonnegative
   -- checked bounds, so the bounds' values name the same positions, and the `Nat` difference
   -- is zero exactly where Python's range is empty. The positions ascend, so the first one
@@ -153,10 +176,11 @@ forkdef computeCommittee (indices : Array ValidatorIndex) (seed : Bytes32) (inde
     let position := start.toPlainNat + j
     -- `Uint64(index)` of a position below `end ≤ 2^64 - 1` cannot raise, so the assert of
     -- `compute_shuffled_index` is the first check that can fail at this position.
-    assert (position < indices.size)
-    -- Structural reads: `perm` is a permutation of `[0, len(indices))`, so the assert
-    -- bounds `perm[position]` and every entry of `perm` bounds the `indices` read.
-    pure indices[perm[position]!]!
+    -- `assertH` is that assert, and it also returns the proof of `position < len(indices)`.
+    let h ← assertH (position < indices.size)
+    -- The assert and `hPermSize` bound `perm[position]`; `hPermLt` bounds the `indices` read.
+    have hPos : position < perm.size := by rw [hPermSize]; exact h.down
+    pure (indices[(perm[position]'hPos)]'(hPermLt _ (Array.getElem_mem hPos)))
 
 /-- `get_beacon_committee(state, slot, index)` (`fulu/minimal.py:1500-1513`). The seed walk
 is `get_seed`, which raises on its checked epoch chain, so the helper carries the fault and

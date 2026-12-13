@@ -1,5 +1,6 @@
 import EthCLSpecs.Proofs.Fulu.Balances
 import EthCLSpecs.Proofs.Fulu.Codec
+import EthCLSpecs.Proofs.Fulu.Committees
 import EthCLSpecs.Proofs.Fulu.Run
 
 /-!
@@ -23,4 +24,6 @@ Re-exports:
 * `EthCLSpecs.Proofs.Fulu.Codec`: the `BasicSupported` gate by kernel `decide`, roundtrip, and
   non-malleability (`serialize_injective`) for `BeaconState`, `BeaconBlockBody`, `BeaconBlock`,
   and `SignedBeaconBlock` at the two shipped presets.
+* `EthCLSpecs.Proofs.Fulu.Committees`: `computeShuffledPermutation` returns one position per
+  index, and every position is below the index count.
 -/
