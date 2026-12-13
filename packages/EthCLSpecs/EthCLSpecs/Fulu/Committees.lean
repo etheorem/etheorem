@@ -219,11 +219,22 @@ products are the spec's checked `Gwei` chains (`effective_balances[next_index] *
 MAX_RANDOM_VALUE`, `MAX_EFFECTIVE_BALANCE_ELECTRA * random_value`), so each binds before
 the comparison, and the comparison runs only after both formed. The tail increment runs the
 spec's `uint64` `i += 1` through `checkedSucc`, so the last pass at `i = 2**64 - 1` throws
-`.arithmetic`, the spec's overflow, whether or not it filled the selection. -/
-forkdef cbwsAux [Preset] (indices : Array ValidatorIndex) (perm : Array Nat) (effBals : Array Gwei)
-    (seed : ByteArray) (total size : Nat) (shuffle : Bool) (i : Nat) (randomBytes : ByteArray)
-    (selected : Array ValidatorIndex) : Except StateTransitionError (Array ValidatorIndex) := do
-  if selected.size ≥ size then pure selected
+`.arithmetic`, the spec's overflow, whether or not it filled the selection.
+
+The caller's construction facts are explicit binders, so every read is proof-carrying.
+`indices` and `effBals` are `Vector`s of length `total`, the candidate count. `hTotal` is the
+spec's `assert total > 0`. `hPerm` gives the shuffle's length and range when `shuffle` is set.
+`hSelected` is the loop invariant `len(selected) ≤ size`: each pass appends at most one
+entry, so the exit test passes at exactly `size` entries, and the result is a
+`Vector ValidatorIndex size`. -/
+forkdef cbwsAux [Preset] {total : Nat} (indices : Vector ValidatorIndex total) (perm : Array Nat)
+    (effBals : Vector Gwei total) (seed : ByteArray) (size : Nat) (shuffle : Bool) (i : Nat)
+    (randomBytes : ByteArray) (selected : Array ValidatorIndex) (hTotal : 0 < total)
+    (hPerm : shuffle = true → perm.size = total ∧ ∀ p ∈ perm, p < total)
+    (hSelected : selected.size ≤ size) :
+    Except StateTransitionError (Vector ValidatorIndex size) := do
+  -- The exit test and the invariant give `len(selected) = size`, the result's length.
+  if hFull : selected.size ≥ size then pure ⟨selected, by omega⟩
   else
     -- `i` is the pinned `Uint64` counter, kept a structural `Nat` below `2^64` by the
     -- `checkedSucc` budget, so `i % 16 * 2`, `i // 16`, and `i % total` (with `total > 0`
@@ -231,18 +242,32 @@ forkdef cbwsAux [Preset] (indices : Array ValidatorIndex) (perm : Array Nat) (ef
     -- `uint_to_bytes(i // 16)`.
     let offset := (i % 16) * 2
     let randomBytes := if offset == 0 then sha (seed ++ uint64ToBytes (UInt64.ofNat (i / 16))) else randomBytes
-    -- The `!` reads below are structural. `perm` is the shuffle of `[0, total)` and has
-    -- `total` entries, so `perm[i % total]` is in range and `nextIndex < total`. `effBals`
-    -- and `indices` both have `total` entries, so neither read can default.
-    let nextIndex := if shuffle then perm[i % total]! else i % total
-    let weight ← effBals[nextIndex]! * Const.maxRandomValue
+    -- `next_index = i % total`, then the shuffled position when `shuffle` is set. Both are
+    -- below `total`, so `nextIndex` is a `Fin total` and indexes `effBals` and `indices`.
+    -- `i % total < total` because `total > 0`. On the shuffle branch, `hPerm` bounds the
+    -- `perm` read by the shuffle's length and its entry by the shuffle's range.
+    let nextIndex : Fin total :=
+      if hShuffle : shuffle then
+        have hPos : i % total < perm.size := by
+          rw [(hPerm hShuffle).1]; exact Nat.mod_lt _ hTotal
+        ⟨perm[i % total], (hPerm hShuffle).2 _ (Array.getElem_mem hPos)⟩
+      else ⟨i % total, Nat.mod_lt _ hTotal⟩
+    let weight ← effBals[nextIndex] * Const.maxRandomValue
     -- `bytes_to_uint64` of two bytes: in range by construction, so the checked
     -- construction carries the codec value into the checked kind.
     let randomValue ← CLUint64.ofNat? (le2 randomBytes offset)
     let threshold ← Const.maxEffectiveBalanceElectraG * randomValue
-    let selected := if weight ≥ threshold then selected.push (indices[nextIndex]!) else selected
+    let selected := if weight ≥ threshold then selected.push indices[nextIndex] else selected
+    -- The invariant survives the pass: the size test failed, and the pass appends at most
+    -- one entry.
+    have hSelected : selected.size ≤ size := by
+      simp only [selected]
+      split
+      · rw [Array.size_push]; omega
+      · omega
     let s ← checkedSucc i "compute_balance_weighted_selection: i += 1 past 2**64 - 1"
-    cbwsAux indices perm effBals seed total size shuffle s.val randomBytes selected
+    cbwsAux indices perm effBals seed size shuffle s.val randomBytes selected hTotal hPerm
+      hSelected
 termination_by counterBudgetUInt64 i
 
 /-- `compute_balance_weighted_selection(state, indices, seed, size, shuffle)`
@@ -251,18 +276,42 @@ termination_by counterBudgetUInt64 i
 the balance list and the `weight` / `threshold` products keep the checked
 `Gwei` kind (`SPEC_ARITHMETIC.md` §4.2, each intermediate range test). The
 `effective_balances` comprehension reads `state.validators[index]` for every candidate
-after the assert; each read raises `IndexError` past the end, so it goes through `getAt`. -/
+after the assert; each read raises `IndexError` past the end, so it goes through `getAt`.
+
+The result is a `Vector ValidatorIndex size`: the loop stops at exactly `size` entries
+(`cbwsAux`'s invariant), so a caller reads the selection with proofs. -/
 forkdef computeBalanceWeightedSelection (state : State) (indices : Array ValidatorIndex)
     (seed : ByteArray) (size : Nat) (shuffle : Bool) :
-    Except StateTransitionError (Array ValidatorIndex) := do
+    Except StateTransitionError (Vector ValidatorIndex size) := do
   let total := indices.size
-  assert (total > 0)
+  -- `assertH` is the spec's assert, and it also returns the proof of `total > 0`.
+  let hTotal ← assertH (total > 0)
   let validators := state.validators
-  let effBals ← indices.mapM fun vi => do
+  -- `Vector.mapM` is the comprehension: it runs the same reads in the same order, and its
+  -- type records one effective balance per candidate.
+  let effBals ← indices.toVector.mapM fun vi => do
     let validator ← liftErr (getAt validators vi)
     pure validator.effectiveBalance
   let perm := if shuffle then computeShuffledPermutation total seed else #[]
-  cbwsAux indices perm effBals seed total size shuffle 0 ByteArray.empty #[]
+  -- The shuffle's two structural facts, proved by unfolding the shuffle: it returns one
+  -- position per candidate, and every position is below `total`. The proof names the
+  -- shuffle unqualified, so a child fork's replay proves them for its own shuffle.
+  have hPerm : shuffle = true → perm.size = total ∧ ∀ p ∈ perm, p < total := by
+    intro hShuffle
+    subst hShuffle
+    show (computeShuffledPermutation indices.size seed).size = indices.size ∧
+      ∀ p ∈ computeShuffledPermutation indices.size seed, p < indices.size
+    constructor
+    · unfold computeShuffledPermutation
+      split <;> simp_all
+    · unfold computeShuffledPermutation
+      split
+      · simp
+      · simp only [Vector.mem_toArray_iff, Vector.mem_map]
+        rintro p ⟨q, -, rfl⟩
+        exact q.isLt
+  cbwsAux indices.toVector perm effBals seed size shuffle 0 ByteArray.empty #[] hTotal.down
+    hPerm (Nat.zero_le _)
 
 /-! ## Proposer and sync-committee selection -/
 
@@ -277,8 +326,8 @@ name.
 The pinned Fulu body draws each proposer with `compute_proposer_index`, which returns
 before its `i += 1`. The shared sampler increments after a selection, so the two differ
 only when the pass at `i = 2^64 - 1` selects. That pass needs `2^64 - 1` earlier
-rejections, so no run reaches it. The `[0]!` read is structural: a selection of size `1`
-returns exactly one entry. -/
+rejections, so no run reaches it. The `[0]` read is proof-carrying: a selection of size `1`
+is a `Vector` of one entry. -/
 forkdef computeProposerIndices (state : State) (epoch : Epoch) (seed : Bytes32)
     (indices : Array ValidatorIndex) : Except StateTransitionError (Array ValidatorIndex) := do
   let startSlot ← computeStartSlotAtEpoch epoch
@@ -288,7 +337,7 @@ forkdef computeProposerIndices (state : State) (epoch : Epoch) (seed : Bytes32)
     pure (sha (seed ++ uint64ToBytes slot.val)))
   -- Phase 2: one balance-weighted proposer per seed, in slot order.
   seeds.mapM (fun sd => do
-    return (← computeBalanceWeightedSelection state indices sd 1 true)[0]!)
+    return (← computeBalanceWeightedSelection state indices sd 1 true)[0])
 
 /-- `get_beacon_proposer_index`: read the precomputed Fulu lookahead (no shuffle). The
 `slot % SLOTS_PER_EPOCH` ring index passes the checked value's word to the proved-total
@@ -317,15 +366,20 @@ pass. Otherwise its first pass forms
 `.zeroDivision` cause, which no reference wrapper catches. A nonempty set draws the same
 indices as `computeBalanceWeightedSelection` with `shuffle = true`: `compute_shuffled_index`
 at each position agrees with the shuffled permutation, and every active index is in the
-registry, so reading all effective balances first raises nowhere the loop does not. -/
+registry, so reading all effective balances first raises nowhere the loop does not.
+
+The result is a `Vector` of `SYNC_COMMITTEE_SIZE` indices, so `getNextSyncCommittee` builds
+the committee's `pubkeys` vector with no read. -/
 forkdef getNextSyncCommitteeIndices (state : State) :
-    Except StateTransitionError (Array ValidatorIndex) := do
+    Except StateTransitionError (Vector ValidatorIndex Const.syncCommitteeSize) := do
   let epoch ← currentEpochOf state + 1
   let active ← getActiveValidatorIndices state epoch
   let seed ← getSeed state epoch Const.domainSyncCommittee
   -- `while len(sync_committee_indices) < SYNC_COMMITTEE_SIZE` runs no pass for a zero
-  -- preset size. Otherwise the first pass forms `i % active_validator_count`.
-  if Const.syncCommitteeSize == 0 then return #[]
+  -- preset size. Otherwise the first pass forms `i % active_validator_count`. The empty
+  -- list is the zero-length vector, cast to the preset's length by `hZero`.
+  if hZero : Const.syncCommitteeSize = 0 then
+    return (#v[] : Vector ValidatorIndex 0).cast hZero.symm
   if active.size == 0 then
     throw (.zeroDivision "get_next_sync_committee_indices: i % active_validator_count")
   computeBalanceWeightedSelection state active seed Const.syncCommitteeSize true
@@ -334,18 +388,16 @@ forkdef getNextSyncCommitteeIndices (state : State) :
 `getNextSyncCommitteeIndices`, with the real BLS `aggregate_pubkey` through the
 `[CryptoBackend]` seam. Each fork's index draw decides how an empty active set rejects. The
 pyspec reads `state.validators[index].pubkey` for each selected index, a read that raises
-`IndexError` past the end, so it goes through `getAt`. -/
+`IndexError` past the end, so it goes through `getAt`. `Vector.mapM` runs that comprehension
+over the `SYNC_COMMITTEE_SIZE` indices, so its result is the `pubkeys` vector itself. -/
 forkdef getNextSyncCommittee [CryptoBackend] (state : State) :
     Except StateTransitionError SyncCommittee := do
   let indices ← getNextSyncCommitteeIndices state
 
   let validators := state.validators
-  let selected ← indices.mapM fun vi => do
+  let pubkeys : Vector BLSPubkey Const.syncCommitteeSize ← indices.mapM fun vi => do
     let validator ← liftErr (getAt validators vi)
     pure validator.pubkey
-  -- Structural: the selection loop stops at exactly `SYNC_COMMITTEE_SIZE` entries.
-  let pubkeys : Vector BLSPubkey Const.syncCommitteeSize :=
-    Vector.ofFn (fun i => selected[i.val]!)
   return { pubkeys := pubkeys, aggregatePubkey := blsAggregatePubkeys pubkeys.toArray }
 
 end
