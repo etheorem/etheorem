@@ -7,7 +7,7 @@ import SizzLean.Proofs.ProgressiveListPush
 /-!
 # `EthCLSpecs.Proofs.Gloas.BuilderPendingPayments`: the builder-payment epoch substep
 
-`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:378-396`)
+`EthCLSpecs.Gloas.processBuilderPendingPayments` (`Gloas/EpochProcessing.lean:387-410`)
 computes the quorum threshold, then modifies two fields sequentially within one state
 transition. This file characterizes the whole transition as one value. When
 `builderPaymentQuorum preState` succeeds, the run on `preState` returns `preState` with
@@ -88,59 +88,75 @@ conditional `appendState` loop always succeeds, and its effect reduces to a pure
 record-update form states by leaving it out. `cond` is a `Prop` with a `Decidable`
 instance, matching the production `p.weight ≥ quorum` guard. -/
 
-/-- The loop's whole-transition equation over an arbitrary index list. Stated as a run on
-`preState`, so the composite contract below rewrites with it directly. -/
-private theorem builderPendingWithdrawalsList_run_eq [Preset]
-    (cond : Nat → Prop) [DecidablePred cond]
-    (val : Nat → BuilderPendingWithdrawal) (preState : BeaconState) (l : List Nat) :
-    (do for i in l do
-          if cond i then
-            appendState builderPendingWithdrawals (val i)
-        : GloasRun Unit).run preState
-      = .ok ((), { preState with
-          builderPendingWithdrawals :=
-            ((l.filter fun i => decide (cond i)).map val).foldl
-              (fun l w => l.push w) preState.builderPendingWithdrawals }) := by
+/-- The loop's whole-transition equation over an arbitrary list of `Fin n` positions.
+`cond` is a `Prop` with a `Decidable` instance, matching the production
+`p.weight ≥ quorum` guard. Stated as a run on `preState`, so the composite contract below
+rewrites with it directly. -/
+private theorem builderPendingWithdrawalsList_run_eq [Preset] {n : Nat}
+    (cond : Fin n → Prop) [DecidablePred cond]
+    (val : Fin n → BuilderPendingWithdrawal) :
+    ∀ (l : List (Fin n)) (preState : BeaconState),
+      (do for k in l do
+            if cond k then
+              appendState builderPendingWithdrawals (val k)
+          : GloasRun Unit).run preState
+        = .ok ((), { preState with
+            builderPendingWithdrawals :=
+              ((l.filter fun k => decide (cond k)).map val).foldl
+                (fun l w => l.push w) preState.builderPendingWithdrawals }) := by
+  intro l preState
   induction l generalizing preState with
   | nil => rfl
-  | cons i rest ih =>
-    by_cases h : cond i
-    · have hstep : (appendState builderPendingWithdrawals (val i) : GloasRun Unit).run
-            preState
-          = .ok ((), { preState with builderPendingWithdrawals :=
-            preState.builderPendingWithdrawals.push (val i) }) := rfl
-      have hfilter : (List.filter (fun i => decide (cond i)) (i :: rest))
-          = i :: List.filter (fun i => decide (cond i)) rest := by
-        rw [List.filter_cons_of_pos]; simpa using h
-      simp only [List.forIn_cons, run_bind, ite_eq_left h, hstep, except_bind_ok, run_pure]
-      rw [hfilter, List.map_cons, List.foldl_cons]
+  | cons k rest ih =>
+    by_cases hq : cond k
+    · have hstep : (appendState builderPendingWithdrawals (val k) : GloasRun Unit).run
+          preState
+        = .ok ((), { preState with builderPendingWithdrawals :=
+          preState.builderPendingWithdrawals.push (val k) }) := rfl
+      simp only [List.forIn_cons, run_bind, ite_eq_left hq, hstep, except_bind_ok, run_pure]
+      rw [List.filter_cons_of_pos (by simpa using hq), List.map_cons, List.foldl_cons]
       exact ih { preState with builderPendingWithdrawals :=
-        preState.builderPendingWithdrawals.push (val i) }
-    · have hfilter : (List.filter (fun i => decide (cond i)) (i :: rest))
-          = List.filter (fun i => decide (cond i)) rest := by
-        rw [List.filter_cons_of_neg]; simpa using h
-      simp only [List.forIn_cons, run_bind, ite_eq_right h, run_pure, except_bind_ok]
-      rw [hfilter]
+        preState.builderPendingWithdrawals.push (val k) }
+    · simp only [List.forIn_cons, run_bind, hq, ↓reduceIte, run_pure, except_bind_ok]
+      rw [List.filter_cons_of_neg (by simpa using hq)]
       exact ih preState
 
-/-- `processBuilderPendingPayments`'s withdrawals loop over `[0:n]`, the source's own
-range: the list equation above at `List.range n`. -/
+/-- `processBuilderPendingPayments`'s withdrawals loop over the `SLOTS_PER_EPOCH` window
+positions in the body's proof-carrying form: each position's window read carries its own
+`Fin` bound. -/
 private theorem builderPendingWithdrawalsLoop_run_eq [Preset] (n : Nat)
-    (cond : Nat → Prop) [DecidablePred cond]
-    (val : Nat → BuilderPendingWithdrawal) (preState : BeaconState) :
-    (do for i in [0:n] do
-          if cond i then
-            appendState builderPendingWithdrawals (val i)
+    (quorum : Gwei) (payments : Vector BuilderPendingPayment (2 * n))
+    (preState : BeaconState) :
+    (do for (k : Fin n) in (List.finRange n : List (Fin n)) do
+          let p := payments[k.val]'(by
+            have hPos := k.isLt
+            omega)
+          if p.weight ≥ quorum then
+            appendState builderPendingWithdrawals p.withdrawal
         : GloasRun Unit).run preState
       = .ok ((), { preState with
           builderPendingWithdrawals :=
-            (((List.range n).filter fun i => decide (cond i)).map val).foldl
-              (fun l w => l.push w) preState.builderPendingWithdrawals }) := by
-  rw [Std.Legacy.Range.forIn_eq_forIn_range']
-  have hsize : ([:n] : Std.Legacy.Range).size = n := by simp [Std.Legacy.Range.size]
-  rw [hsize, show ([:n] : Std.Legacy.Range).start = 0 from rfl,
-    show ([:n] : Std.Legacy.Range).step = 1 from rfl, ← List.range_eq_range']
-  exact builderPendingWithdrawalsList_run_eq cond val preState (List.range n)
+            (((List.finRange n).filter (fun (k : Fin n) =>
+                  decide
+                    ((payments[k.val]'(by
+                        have hPos := k.isLt
+                        omega)).weight ≥
+                      quorum))).map
+              (fun (k : Fin n) =>
+                (payments[k.val]'(by
+                    have hPos := k.isLt
+                    omega)).withdrawal)).foldl (fun l w => l.push w) preState.builderPendingWithdrawals }) := by
+  refine builderPendingWithdrawalsList_run_eq
+    (cond := fun (k : Fin n) =>
+      ((payments[k.val]'(by
+            have hPos := k.isLt
+            omega)).weight ≥ quorum))
+    (val := fun (k : Fin n) =>
+      (payments[k.val]'(by
+          have hPos := k.isLt
+          have hTwo := Nat.le_mul_of_pos_right n (Nat.succ_pos 0)
+          omega)).withdrawal)
+    (List.finRange n) preState
 
 /-! ## The named values the transition produces
 
@@ -618,9 +634,9 @@ withdrawals, in slot order. -/
 def qualifyingBuilderWithdrawals [Preset] (quorum : Gwei) (state : BeaconState) :
     List BuilderPendingWithdrawal :=
   let payments := state.builderPendingPayments
-  ((List.range slotsPerEpoch).filter
-      fun i => decide ((vget payments i).weight ≥ quorum)).map
-    fun i => (vget payments i).withdrawal
+  ((List.finRange slotsPerEpoch).filter
+      fun k => decide ((vget payments k.val).weight ≥ quorum)).map
+    fun k => (vget payments k.val).withdrawal
 
 /-- The `builderPendingWithdrawals` value `processBuilderPendingPayments` produces:
 `qualifyingBuilderWithdrawals`, folded through `ProgressiveList.push` from the field's
@@ -694,8 +710,7 @@ theorem processBuilderPendingPayments_run [Preset] :
                 builderPendingPayments := expectedPaymentWindow preState })) := by
   intro preState
   have hloop (quorum : Gwei) := builderPendingWithdrawalsLoop_run_eq slotsPerEpoch
-    (fun i => (vget preState.builderPendingPayments i).weight ≥ quorum)
-    (fun i => (vget preState.builderPendingPayments i).withdrawal) preState
+    quorum preState.builderPendingPayments preState
   unfold processBuilderPendingPayments builderPaymentQuorum
   -- Re-elaborate the source shape here: the threshold call goes through `liftErr`,
   -- the loop term matches `hloop`'s left side, and the final record update meets
@@ -703,9 +718,13 @@ theorem processBuilderPendingPayments_run [Preset] :
   show (do
       let quorum ← liftErr (getBuilderPaymentQuorumThreshold preState)
       let payments := preState.builderPendingPayments
-      for i in [0:slotsPerEpoch] do
-        if (vget payments i).weight ≥ quorum then
-          appendState builderPendingWithdrawals (vget payments i).withdrawal
+      for k in List.finRange slotsPerEpoch do
+        let p := payments[k.val]'(by
+          have hPos := k.isLt
+          have hSpe := Const.slotsPerEpochPos
+          omega)
+        if p.weight ≥ quorum then
+          appendState builderPendingWithdrawals p.withdrawal
       modifyState fun state =>
         { state with
             builderPendingPayments :=
@@ -741,9 +760,13 @@ theorem processBuilderPendingPayments_run [Preset] :
     -- shift where the loop equation names them.
     show (do
         let payments := preState.builderPendingPayments
-        for i in [0:slotsPerEpoch] do
-          if (vget payments i).weight ≥ quorum then
-            appendState builderPendingWithdrawals (vget payments i).withdrawal
+        for k in List.finRange slotsPerEpoch do
+          let p := payments[k.val]'(by
+            have hPos := k.isLt
+            have hSpe := Const.slotsPerEpochPos
+            omega)
+          if p.weight ≥ quorum then
+            appendState builderPendingWithdrawals p.withdrawal
         modifyState fun state =>
           { state with
               builderPendingPayments :=
@@ -754,11 +777,60 @@ theorem processBuilderPendingPayments_run [Preset] :
           builderPendingWithdrawals := expectedWithdrawals quorum preState,
           builderPendingPayments := expectedPaymentWindow preState })
     have hloop := builderPendingWithdrawalsLoop_run_eq slotsPerEpoch
-      (fun i => (vget preState.builderPendingPayments i).weight ≥ quorum)
-      (fun i => (vget preState.builderPendingPayments i).withdrawal) preState
+      quorum preState.builderPendingPayments preState
     obtain ⟨a, hbare⟩ := run_of_run_seq_pure _ _ _ hloop
     rw [run_bind, hbare, except_bind_ok]
     unfold expectedWithdrawals qualifyingBuilderWithdrawals expectedPaymentWindow
+    -- The window positions' reads: the total route and the proof-carrying route agree
+    -- (`getElem!_pos`), so the two filter/map lists are the same values in the same order.
+    have hbw :
+        ((List.finRange slotsPerEpoch).filter
+              (fun k => decide ((vget preState.builderPendingPayments k.val).weight ≥ quorum))).map
+            (fun k => (vget preState.builderPendingPayments k.val).withdrawal)
+          = ((List.finRange slotsPerEpoch).filter
+              (fun (k : Fin slotsPerEpoch) =>
+                decide
+                  ((preState.builderPendingPayments[k.val]'(by
+                      have hPos := k.isLt
+                      have hSpe := Const.slotsPerEpochPos
+                      omega)).weight ≥
+                    quorum))).map
+            (fun (k : Fin slotsPerEpoch) =>
+              (preState.builderPendingPayments[k.val]'(by
+                  have hPos := k.isLt
+                  have hSpe := Const.slotsPerEpochPos
+                  omega)).withdrawal) := by
+      have hpred : ∀ (k : Fin slotsPerEpoch),
+          decide ((vget preState.builderPendingPayments k.val).weight ≥ quorum)
+            = decide
+                ((preState.builderPendingPayments[k.val]'(by
+                    have hPos := k.isLt
+                    have hSpe := Const.slotsPerEpochPos
+                    omega)).weight ≥ quorum) := by
+        intro k
+        simp [vget, getElem!_pos preState.builderPendingPayments.toArray k.val
+          (by
+            have h1 := k.isLt
+            have h2 := Nat.le_mul_of_pos_right slotsPerEpoch Const.slotsPerEpochPos
+            have h3 : preState.builderPendingPayments.toArray.size = 2 * slotsPerEpoch :=
+              Vector.size_toArray preState.builderPendingPayments
+            omega)]
+      have hval : ∀ (k : Fin slotsPerEpoch),
+          (vget preState.builderPendingPayments k.val).withdrawal
+            = (preState.builderPendingPayments[k.val]'(by
+                have hPos := k.isLt
+                have hSpe := Const.slotsPerEpochPos
+                omega)).withdrawal := by
+        intro k
+        simp [vget, getElem!_pos preState.builderPendingPayments.toArray k.val
+          (by
+            have h1 := k.isLt
+            have h2 := Nat.le_mul_of_pos_right slotsPerEpoch Const.slotsPerEpochPos
+            have h3 : preState.builderPendingPayments.toArray.size = 2 * slotsPerEpoch :=
+              Vector.size_toArray preState.builderPendingPayments
+            omega)]
+      rw [List.filter_congr (fun x _ => hpred x), List.map_congr_left (fun x _ => hval x)]
+    rw [hbw]
     rfl
 
 /-- The contract on the threshold's success path, as a literal `.ok` value: the
