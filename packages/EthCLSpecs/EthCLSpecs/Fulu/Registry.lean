@@ -39,17 +39,19 @@ forkdef getActiveValidatorIndices (state : State) (epoch : Epoch) :
 checked `Epoch` add, and Python's `or` / `and` short-circuit, so the sum forms only for a
 slashed validator the previous epoch left inactive; the fold binds it inside that branch
 (`SPEC_ARITHMETIC.md` §4.3) and the result carries the fault. Each kept position is cast
-with the checked `ValidatorIndex(index)` after its predicate, as in the comprehension. -/
+with the checked `ValidatorIndex(index)` after its predicate, as in the comprehension. The fold
+runs over `List.finRange`, the positions `range(len(state.validators))` in order, so each
+position is a `Fin validators.size` and the registry read carries its bound. -/
 forkdef getEligibleValidatorIndices (state : State) : Checked (Array ValidatorIndex) := do
   let prevEpoch := previousEpochOf state
   let validators := state.validators.toArray
-  (List.range validators.size).foldlM (init := #[]) fun out i => do
-    let validator := validators[i]!
+  (List.finRange validators.size).foldlM (init := #[]) fun out i => do
+    let validator := validators[i]
     if isActiveValidator validator prevEpoch then
-      pure (out.push (← CLUint64.ofNat? i))
+      pure (out.push (← CLUint64.ofNat? i.val))
     else if validator.slashed then
       let nextEpoch ← prevEpoch + 1
-      if nextEpoch < validator.withdrawableEpoch then pure (out.push (← CLUint64.ofNat? i))
+      if nextEpoch < validator.withdrawableEpoch then pure (out.push (← CLUint64.ofNat? i.val))
       else pure out
     else pure out
 

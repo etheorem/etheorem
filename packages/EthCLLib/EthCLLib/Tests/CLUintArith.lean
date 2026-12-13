@@ -61,6 +61,10 @@ example : ((7 : CLUint64) % 2 : Checked CLUint64) = .ok 1 := by decide
 example : ((1 : CLUint64) / 0 : Checked CLUint64) = .error (.zeroDivisor "//" 64 1) := by decide
 example : ((1 : CLUint64) % 0 : Checked CLUint64) = .error (.zeroDivisor "%" 64 1) := by decide
 
+-- `modFin` returns the same remainder as a `Fin` below the divisor, and raises the same fault.
+example : (Fin.val <$> CLUint64.modFin 70 64) = .ok 6 := by decide
+example : (Fin.val <$> CLUint64.modFin 1 0) = .error (.zeroDivisor "%" 64 1) := by decide
+
 /-! ## A `Nat` operand on each side (§4.2 row `Nat, U`)
 
 The route computes unbounded in `Int`, then runs the one range test, so the

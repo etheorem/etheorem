@@ -69,7 +69,7 @@ forkdef passedShardCommitteePeriod (v : Validator) (epoch : Epoch) : Checked Boo
 
 /-! ## Withdrawal-credential predicates (pure on the container) -/
 
-forkdef credPrefix (wc : Bytes32) : UInt8 := vget wc 0
+forkdef credPrefix (wc : Bytes32) : UInt8 := wc[0]
 forkdef hasEth1WithdrawalCredential (v : Validator) : Bool :=
   credPrefix v.withdrawalCredentials == Const.eth1AddressWithdrawalPrefix
 forkdef hasCompoundingWithdrawalCredential (v : Validator) : Bool :=
