@@ -34,6 +34,16 @@ namespace EthCLLib.Tests.FrameworkUtils
 #guard le8 (uint64ToBytes 258) = 258
 #guard le8 (uintToBytes (258 : UInt64)) = 258
 
+/-! ## `vecSliceEq`: the withdrawal-address window
+
+The call shape of the Fulu withdrawal-request checks: bytes 12..32 of a 32-byte
+credential against a 20-byte address. The literal offsets let the `decide`
+autoParams close both slice bounds, so the call passes no proof. -/
+#guard vecSliceEq (Vector.ofFn (n := 32) fun i => UInt8.ofNat i.val) 12
+  (Vector.ofFn (n := 20) fun i => UInt8.ofNat (i.val + 12)) 0 20
+#guard !vecSliceEq (Vector.ofFn (n := 32) fun i => UInt8.ofNat i.val) 12
+  (Vector.replicate 20 (0 : UInt8)) 0 20
+
 /-! ## Raw-word helpers: checked overflow and underflow faults
 
 The raw-word `checkedAdd` / `checkedSub` / `checkedMul` mirror `eth-ssz-specs` 0.1.0's `Uint64`, which
