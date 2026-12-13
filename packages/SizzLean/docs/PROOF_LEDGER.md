@@ -123,7 +123,10 @@ pointwise `combine`, is proved from `sha256BatchCombine_eq_spec` and
 `sha256Combine_eq_spec` (`Hasher/Sha256.lean`, `batchCombine_eq_of_axioms`).
 Instantiating any merkleization row at `Sha256` therefore picks the two axioms
 up; a theorem stated at `Sha256` should say so, as the CLAUDE.md rule on the
-FFI-equivalence axioms requires. Six
+FFI-equivalence axioms requires. `sha256_hash_size` (`Hasher/DigestSize.lean`)
+is such a theorem. It states the 32-byte digest length of the FFI hasher. Its
+proof rewrites with `sha256Hash_eq_spec`, and the instance adds the other two,
+so `#print axioms` lists all three. The baseline does not count it. Six
 `@[implemented_by]` swaps sit on the cached path: `zeroHashes`
 (`Cache/MerkleTree/Zero.lean:126-127`), `zeroHashAt`
 (`Cache/MerkleTree/Zero.lean:151-152`), `HashCons.statsSnapshot`
