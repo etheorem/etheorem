@@ -20,13 +20,14 @@ never letting the author pick the width by hand.
 The collection helpers (`sszDrop`, `vget`, `bitGet` / `bitSet`) are total. A bit write
 past the end changes nothing, and an out-of-range read returns the default. Use them
 only at a position the caller already knows is in range, such as a fixed byte offset.
+`vecSliceEq` takes its slice bounds as proofs, so its reads are proof-carrying.
 A read where the pyspec can raise `IndexError` goes through the size-aware
 `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
-`List[T, N](...)` does. A boxed-state field reads and writes through SizzLean's
-`sszGet` / `sszUpdate` index forms: `f[i]` rejects on a miss, and the total `f[i]!`
-is for an index already known to be in range.
+`List[T, N](...)` does. An element of a state field reads as `state.f[i]!` and
+writes as `{ state with f := state.f.set! i v }`. Both are total, so they are for an
+index already known to be in range.
 -/
 
 set_option autoImplicit false
@@ -40,9 +41,7 @@ namespace EthCLLib.Spec
 The variable-length SSZ collection types a spec body names in container fields and
 signatures live in `SizzLean.Repr`. Re-export them here so `open EthCLLib.Spec`
 alone brings the author surface into scope (`SPEC_AUTHORING_MODEL.md` §3.2), with
-no second `open SizzLean.Repr`. The fixed-length `Vector` is core Lean; the boxed
-`State` representation (`SizzLean.Cache`) stays behind `sszGet` / `sszUpdate` and is
-deliberately not re-exported. -/
+no second `open SizzLean.Repr`. The fixed-length `Vector` is core Lean. -/
 export SizzLean.Repr (SSZList Bitvector Bitlist ProgressiveList ProgressiveBitlist)
 
 /-! ## `UInt64` arithmetic -/
@@ -146,12 +145,20 @@ def le2 (b : ByteArray) (off : Nat) : Nat := (b.get! off).toNat + (b.get! (off +
   v.toArray[i]!
 
 /-- Whether the `len`-long slice of `a` at offset `aOff` equals the slice of `b` at offset
-`bOff`, element by element (out-of-range positions read each vector's default, like `vget`).
-Names the fixed-window byte comparison the withdrawal-credential / execution-address checks
-repeat (`vecSliceEq creds 12 address 0 20`), so the slice's index arithmetic is written once. -/
-@[inline] def vecSliceEq {α : Type} [BEq α] [Inhabited α] {n m : Nat}
-    (a : Vector α n) (aOff : Nat) (b : Vector α m) (bOff len : Nat) : Bool :=
-  (List.range len).all (fun k => vget a (aOff + k) == vget b (bOff + k))
+`bOff`, element by element. Names the fixed-window byte comparison the withdrawal-credential /
+execution-address checks repeat (`vecSliceEq creds 12 address 0 20`), so the slice's index
+arithmetic is written once.
+
+Both slices must fit their vectors: `ha` and `hb` carry that bound, and each read is
+proof-carrying. The two bounds are `autoParam`s (`:= by decide`). Every caller passes literal
+offsets against fixed-length vectors, so `decide` closes them where the call elaborates and
+the call reads as the pyspec slice comparison. A caller with a symbolic offset passes the
+proofs by name. `k : Fin len` from `List.finRange` gives `k.val < len`, and `omega` joins it
+with `ha` / `hb` into each read's bound. -/
+@[inline] def vecSliceEq {α : Type} [BEq α] {n m : Nat}
+    (a : Vector α n) (aOff : Nat) (b : Vector α m) (bOff len : Nat)
+    (ha : aOff + len ≤ n := by decide) (hb : bOff + len ≤ m := by decide) : Bool :=
+  (List.finRange len).all (fun k => a[aOff + k.val]'(by omega) == b[bOff + k.val]'(by omega))
 
 /-- Shift a ring-window down by `shift` and refill the tail. The first `keep` slots copy `v`
 read forward by `shift` (`vget`, defaulting past the end); the remaining `m - keep` slots come

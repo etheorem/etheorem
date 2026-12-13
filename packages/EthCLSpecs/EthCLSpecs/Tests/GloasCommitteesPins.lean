@@ -5,8 +5,8 @@ import EthCLSpecs.Gloas.EpochProcessing
 
 The pins for `compute_balance_weighted_selection`'s `assert total > 0`
 (`gloas/beacon-chain.md:1213`) and its `uint64` loop counter, which no conformance vector
-reaches. `State` is FFI-backed, so `native_decide`. The counter pin builds no `State`, so
-it runs as a `#guard`.
+reaches. The pins hash through the FFI `Sha256` (`fastHasherTag`), so `native_decide`. The
+counter pin builds no `State`, so it runs as a `#guard`.
 
 Fires on `lake build EthCLSpecsTests` (`just ethcl-test`).
 -/
@@ -23,20 +23,18 @@ namespace EthCLSpecs.Tests.GloasCommitteesPins
 
 open EthCLSpecs.Gloas
 
-/-- The pins' state-machine monad over the minimal preset and the FFI hasher. -/
-private abbrev PinM := EStateM StateTransitionError (@State minimal fastHasherTag)
+/-- The pins' state-machine monad over the minimal preset. -/
+private abbrev PinM := EStateM StateTransitionError (@State minimal)
 
 /-- A minimal Gloas state with one active 32 ETH validator, slashed or not. -/
-private def oneValidatorState (slashed : Bool) : @State minimal fastHasherTag :=
+private def oneValidatorState (slashed : Bool) : @State minimal :=
   letI : Preset := minimal
-  letI : HasherTag := fastHasherTag
   let v : Validator :=
     { (default : Validator) with
       effectiveBalance := 32000000000, slashed,
       exitEpoch := Const.farFutureEpoch, withdrawableEpoch := Const.farFutureEpoch }
-  SSZ.FastBox
-    { (default : @EthCLSpecs.Gloas.BeaconState minimal) with
-      validators := ⟨#[v]⟩, balances := ⟨#[32000000000]⟩ }
+  { (default : @EthCLSpecs.Gloas.BeaconState minimal) with
+    validators := ⟨#[v]⟩, balances := ⟨#[32000000000]⟩ }
 
 /-- An empty `indices` rejects with `.assert`. -/
 private def pinSelectionEmptyRejects : Bool :=
@@ -76,22 +74,23 @@ increment, whether or not it filled the selection. -/
 private def pinSamplerCounterOverflow : Bool :=
   letI : Preset := minimal
   letI : HasherTag := fastHasherTag
+  -- One candidate (`total = 1`): validator `3` with a 32 ETH effective balance, and no
+  -- shuffle, so `perm` is empty. The binders are the caller's facts: `total > 0`, the
+  -- shuffle facts (vacuous with `shuffle = false`), and `len(selected) ≤ size`.
+  let run (i : Nat) (randomBytes : ByteArray) (selected : Array ValidatorIndex)
+      (hSelected : selected.size ≤ 1) :=
+    cbwsAux #v[(3 : ValidatorIndex)] #[] #v[(32000000000 : Gwei)] ByteArray.empty 1 false i
+      randomBytes selected (by decide) (fun h => nomatch h) hSelected
   -- A full selection returns even at `i = 2**64`: the size check precedes the increment,
   -- the spec's `while` order. No pass runs, so no hash is drawn.
-  (match cbwsAux #[] #[] #[] ByteArray.empty 1 1 false UInt64.size ByteArray.empty #[7] with
-    | .ok sel => sel == #[7] | _ => false) &&
+  (match run UInt64.size ByteArray.empty #[7] (by decide) with
+    | .ok sel => sel.toArray == #[7] | _ => false) &&
   -- A full selection returns at the last counter value.
-  (match cbwsAux #[] #[] #[] ByteArray.empty 1 1 false (UInt64.size - 1) ByteArray.empty #[7] with
-    | .ok sel => sel == #[7] | _ => false) &&
-  -- One 32 ETH validator and all-zero random bytes, so the last pass fills the selection
-  -- and the increment throws. The arrays are well formed (one entry each for
-  -- `total = 1`: the identity permutation and the 32 ETH effective balance), so no
-  -- `!` read defaults: the `.arithmetic` fault comes from `checkedSucc` alone. An empty
-  -- `effBals` fires the `effBals[0]!` panic default first, an input no real caller
-  -- produces: `computeBalanceWeightedSelection` builds `effBals` with exactly `total`
-  -- entries.
-  (match cbwsAux #[3] #[0] #[32000000000] ByteArray.empty 1 1 false (UInt64.size - 1)
-      (ByteArray.mk (Array.replicate 32 0)) #[] with
+  (match run (UInt64.size - 1) ByteArray.empty #[7] (by decide) with
+    | .ok sel => sel.toArray == #[7] | _ => false) &&
+  -- All-zero random bytes, so the last pass fills the selection and the increment throws
+  -- the `.arithmetic` fault of `checkedSucc`.
+  (match run (UInt64.size - 1) (ByteArray.mk (Array.replicate 32 0)) #[] (by decide) with
     | .error (.arithmetic _) => true | _ => false)
 #guard pinSamplerCounterOverflow
 
