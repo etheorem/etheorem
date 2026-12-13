@@ -64,7 +64,8 @@ forkdef computeShuffledPermutation (indexCount : Nat) (seed : ByteArray) : Array
         let roundByte : CLUint8 := CLUint8.ofNatLT round.val
           (Nat.lt_of_lt_of_le round.isLt Const.shuffleRoundCountLe)
         let seedRound := seed.push roundByte.val
-        let pivot := (le8 (sha seedRound)) % indexCount
+        -- The digest is 32 bytes (`sha_size`), so its first 8 bytes are in range.
+        let pivot := (le8 (sha seedRound) (by rw [EthCLLib.Spec.sha_size]; omega)) % indexCount
 
         -- Rebuild every slot independently: swap to `flip`, or keep `cur`. `indices[i]`
         -- reads at a `Fin indexCount`, so the vector's length bounds it. `flip` is a
@@ -226,12 +227,15 @@ The caller's construction facts are explicit binders, so every read is proof-car
 spec's `assert total > 0`. `hPerm` gives the shuffle's length and range when `shuffle` is set.
 `hSelected` is the loop invariant `len(selected) ≤ size`: each pass appends at most one
 entry, so the exit test passes at exactly `size` entries, and the result is a
-`Vector ValidatorIndex size`. -/
+`Vector ValidatorIndex size`. `hBytes` is the digest invariant: a pass that does not draw a
+fresh hash (`i % 16 ≠ 0`) reads a 32-byte `randomBytes`. The caller starts at `i = 0`, so
+the caller's empty buffer is never read. Every pass leaves a 32-byte digest, so the
+recursive call carries the invariant forward. -/
 forkdef cbwsAux [Preset] {total : Nat} (indices : Vector ValidatorIndex total) (perm : Array Nat)
     (effBals : Vector Gwei total) (seed : ByteArray) (size : Nat) (shuffle : Bool) (i : Nat)
     (randomBytes : ByteArray) (selected : Array ValidatorIndex) (hTotal : 0 < total)
     (hPerm : shuffle = true → perm.size = total ∧ ∀ p ∈ perm, p < total)
-    (hSelected : selected.size ≤ size) :
+    (hSelected : selected.size ≤ size) (hBytes : i % 16 ≠ 0 → randomBytes.size = 32) :
     Except StateTransitionError (Vector ValidatorIndex size) := do
   -- The exit test and the invariant give `len(selected) = size`, the result's length.
   if hFull : selected.size ≥ size then pure ⟨selected, by omega⟩
@@ -242,6 +246,14 @@ forkdef cbwsAux [Preset] {total : Nat} (indices : Vector ValidatorIndex total) (
     -- `uint_to_bytes(i // 16)`.
     let offset := (i % 16) * 2
     let randomBytes := if offset == 0 then sha (seed ++ uint64ToBytes (UInt64.ofNat (i / 16))) else randomBytes
+    -- The digest invariant at the read: a fresh hash has 32 bytes (`sha_size`), and a kept
+    -- buffer has 32 bytes by `hBytes`, because `offset ≠ 0` means `i % 16 ≠ 0`.
+    have hBytes32 : randomBytes.size = 32 := by
+      simp only [randomBytes]
+      split
+      · exact EthCLLib.Spec.sha_size _
+      · rename_i hOff
+        exact hBytes (by simp only [offset, beq_iff_eq] at hOff; omega)
     -- `next_index = i % total`, then the shuffled position when `shuffle` is set. Both are
     -- below `total`, so `nextIndex` is a `Fin total` and indexes `effBals` and `indices`.
     -- `i % total < total` because `total > 0`. On the shuffle branch, `hPerm` bounds the
@@ -255,7 +267,8 @@ forkdef cbwsAux [Preset] {total : Nat} (indices : Vector ValidatorIndex total) (
     let weight ← effBals[nextIndex] * Const.maxRandomValue
     -- `bytes_to_uint64` of two bytes: in range by construction, so the checked
     -- construction carries the codec value into the checked kind.
-    let randomValue ← CLUint64.ofNat? (le2 randomBytes offset)
+    -- `offset = (i % 16) * 2 ≤ 30`, so the two-byte window fits the 32-byte digest.
+    let randomValue ← CLUint64.ofNat? (le2 randomBytes offset (by simp only [offset]; omega))
     let threshold ← Const.maxEffectiveBalanceElectraG * randomValue
     let selected := if weight ≥ threshold then selected.push indices[nextIndex] else selected
     -- The invariant survives the pass: the size test failed, and the pass appends at most
@@ -267,7 +280,7 @@ forkdef cbwsAux [Preset] {total : Nat} (indices : Vector ValidatorIndex total) (
       · omega
     let s ← checkedSucc i "compute_balance_weighted_selection: i += 1 past 2**64 - 1"
     cbwsAux indices perm effBals seed size shuffle s.val randomBytes selected hTotal hPerm
-      hSelected
+      hSelected (fun _ => hBytes32)
 termination_by counterBudgetUInt64 i
 
 /-- `compute_balance_weighted_selection(state, indices, seed, size, shuffle)`
@@ -310,8 +323,10 @@ forkdef computeBalanceWeightedSelection (state : State) (indices : Array Validat
       · simp only [Vector.mem_toArray_iff, Vector.mem_map]
         rintro p ⟨q, -, rfl⟩
         exact q.isLt
+  -- The loop starts at `i = 0`, so `0 % 16 ≠ 0` is false and `hBytes` holds vacuously: the
+  -- first pass draws a fresh hash before it reads.
   cbwsAux indices.toVector perm effBals seed size shuffle 0 ByteArray.empty #[] hTotal.down
-    hPerm (Nat.zero_le _)
+    hPerm (Nat.zero_le _) (fun h => absurd (Nat.zero_mod 16) h)
 
 /-! ## Proposer and sync-committee selection -/
 
