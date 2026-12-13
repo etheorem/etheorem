@@ -126,7 +126,10 @@ forkdef processRandao (body : BeaconBlockBody) : StateTransition Unit := do
   -- (`SPEC_ARITHMETIC.md` §4.5).
   let mix := vmodGet state.randaoMixes epoch.val Const.epochsPerHistoricalVector
   let digest := sha body.randaoReveal
-  let newMix : Bytes32 := Vector.ofFn (fun i : Fin 32 => mix[i] ^^^ digest.get! i.val)
+  -- The digest has 32 bytes (`sha_size`) and `i : Fin 32`, so each byte read is in range.
+  have hDigest : digest.size = 32 := EthCLLib.Spec.sha_size _
+  let newMix : Bytes32 := Vector.ofFn (fun i : Fin 32 =>
+    mix[i] ^^^ digest[i.val]'(by have := i.isLt; omega))
   -- The write slot `epoch % EPOCHS_PER_HISTORICAL_VECTOR` is the checked `Epoch` modulo,
   -- formed after the value, as Python evaluates an assignment's right side first. The
   -- remainder is below the vector length, so `toPlainNat` names an in-range position (§4.5).
@@ -166,10 +169,16 @@ forkdef processSyncAggregate (agg : SyncAggregate) : StateTransition Unit := do
   let state ← get
 
   -- Verify the aggregate over the previous slot's block root from the bit-selected keys.
+  -- `get_committee_indices`: `trueIndices` walks `[0:n]`, so each reported position is
+  -- below the bitvector's length (`lt_of_mem_trueIndices`), and `syncCommitteeBits` and
+  -- `pubkeys` share `Const.syncCommitteeSize`'s length. `Array.attach` keeps the
+  -- bit-set walk and carries each position's bound to its read; the unwrap projects the
+  -- plain position, so the key list is the same values in the same order.
   let syncCommittee := state.currentSyncCommittee
   let bits := agg.syncCommitteeBits
   let participantKeys : Array BLSPubkey :=
-    (Bitvector.trueIndices bits).map (fun i => syncCommittee.pubkeys[i]!)
+    (Bitvector.trueIndices bits).attach.map (fun i =>
+      syncCommittee.pubkeys[i.1]'(EthCLLib.Spec.lt_of_mem_trueIndices bits i.2))
   let previousSlot := state.slot.saturatingSub 1
   let previousBlockRoot ← getBlockRootAtSlot state previousSlot
   let signingRoot := computeSigningRoot previousBlockRoot

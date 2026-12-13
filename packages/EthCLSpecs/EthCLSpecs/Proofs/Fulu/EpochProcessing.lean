@@ -6,7 +6,8 @@ import EthCLSpecs.Fulu.EpochProcessing
 `processProposerLookahead` refills the tail of the proposer lookahead with
 `getBeaconProposerIndices`' array, keyed by the fill offset `shiftWindow` hands it. That
 offset is a `Fin SLOTS_PER_EPOCH`, so it carries its bound. The array has no length in its
-type, so the fill read stays total in the body, recorded for the close-out (WS-229). This
+type, so the fill read stays total in the body, recorded in the provable-indexing section
+of `FUTURE_WORK.md`. This
 module states the producer half of that read's bound: `getBeaconProposerIndices_size`
 says the array holds exactly one proposer per slot, `SLOTS_PER_EPOCH` entries, whatever
 the state, so the fill reads in range at every offset. The body cannot cite this module

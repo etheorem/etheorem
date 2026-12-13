@@ -255,7 +255,7 @@ calls, so the read's bound also needs that `increaseBalance` / `decreaseBalance`
 serialization path as a consequence (Gloas and Heze build the same `Deltas` blobs from these
 functions), not as the cause. The two reads keep the total form and default past an end no
 reachable caller passes; the review of attempt 1 accepted this documented form (no seam
-follow-up), and the reads are recorded for the close-out (WS-229). -/
+follow-up), and the reads are recorded in the provable-indexing section of `FUTURE_WORK.md`. -/
 forkdef applyDeltas (rewards penalties : Array Gwei) (state : State) :
     StateTransition State := do
   let mut state := state
@@ -617,8 +617,8 @@ forkdef processProposerLookahead : StateTransition Unit := do
       -- producer's one-per-slot length is `getBeaconProposerIndices_size`
       -- (`Proofs/Fulu/EpochProcessing.lean`), which the body cannot cite across the import
       -- cycle, and `getBeaconProposerIndices` returns an `Array` with no length in its
-      -- type. So no rule-4 source carries the read's bound here, and the read stays total,
-      -- recorded for the close-out (WS-229).
+      -- type. So no bound source carries the read's bound here, and the read stays total,
+      -- recorded in the provable-indexing section of `FUTURE_WORK.md`.
       (fun k => newProposers[k.val]!)
       -- The window holds `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH` slots, so the kept
       -- prefix read forward by one epoch fits: `Nat.add_mul` splits the product for `omega`.

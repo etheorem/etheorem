@@ -25,8 +25,9 @@ cannot leave the vector. A read where the pyspec can raise `IndexError` goes thr
 size-aware `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
-`List[T, N](...)` does. An element of a state field reads as `state.f[i]!` and
-writes as `{ state with f := state.f.set! i v }`. Both are total, so they are for an
+`List[T, N](...)` does. An element of a state field whose index is in range reads as
+`state.f[i]'h`, with the bound in the term. The write `{ state with f := state.f.set! i v }`
+stays total: `set!` leaves the collection unchanged past the end, so the write is for an
 index already known to be in range.
 -/
 
@@ -285,5 +286,66 @@ def Bitvector.trueIndices {n : Nat} (bv : Bitvector n) : Array Nat := Id.run do
   for i in [0:n] do
     if bitGet bv i then out := out.push i
   return out
+
+/-- Every position a `Bitvector n`'s `trueIndices` reports is below the bitvector's
+length: the walk pushes only positions from its `[0:n]` iteration, so the sync-aggregate
+participant select reads the committee pubkeys proof-carrying at each reported position. -/
+theorem lt_of_mem_trueIndices {n : Nat} (bv : Bitvector n) {i : Nat}
+    (h : i ∈ Bitvector.trueIndices bv) : i < n := by
+  have key : ∀ l : List Nat, ∀ acc out : Array Nat,
+      (∀ j ∈ l, j < n) → (∀ j ∈ acc, j < n) →
+      (forIn (m := Id) l acc (fun (j : Nat) (s : Array Nat) =>
+        if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+        else pure (ForInStep.yield s))) = pure out →
+      ∀ j ∈ out, j < n := by
+    intro l
+    induction l with
+    | nil =>
+      intro acc out _ hacc hfor
+      have hao : acc = out := hfor
+      subst hao
+      exact hacc
+    | cons a l ih =>
+      intro acc out hL hacc hfor
+      simp only [List.forIn_cons] at hfor
+      by_cases hba : bitGet bv a = true
+      · simp only [hba, ↓reduceIte] at hfor
+        have hfor' : forIn (m := Id) l (acc.push a)
+            (fun (j : Nat) (s : Array Nat) =>
+              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+              else pure (ForInStep.yield s)) = pure out := hfor
+        refine ih (acc.push a) out ?_ ?_ hfor'
+        · intro j hj
+          exact hL j (by simp [hj])
+        · intro j hj
+          rcases Array.mem_push.mp hj with hmem | rfl
+          · exact hacc _ hmem
+          · exact hL j (by simp)
+      · have hbf : bitGet bv a = false := by
+          cases hb : bitGet bv a with
+          | false => rfl
+          | true => exact absurd hb hba
+        simp only [hbf] at hfor
+        have hfor' : forIn (m := Id) l acc
+            (fun (j : Nat) (s : Array Nat) =>
+              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+              else pure (ForInStep.yield s)) = pure out := hfor
+        exact ih acc out (fun j hj => hL j (by simp [hj])) hacc hfor'
+  unfold Bitvector.trueIndices at h
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at h
+  obtain ⟨out₀, hT⟩ : ∃ out₀ : Array Nat,
+      (forIn (m := Id) (List.range' 0 [:n].size) (#[] : Array Nat)
+        (fun (i : Nat) (s : Array Nat) =>
+          if bitGet bv i = true then pure (ForInStep.yield (s.push i))
+          else pure (ForInStep.yield s)) : Array Nat) = out₀ :=
+    ⟨_, rfl⟩
+  rw [hT] at h
+  have hmem : ∀ j ∈ List.range' 0 [:n].size, j < n := by
+    intro j hj
+    have hsz : [:n].size = n := by simp [Std.Legacy.Range.size]
+    rw [hsz] at hj
+    obtain ⟨k, hk, hjk⟩ := List.mem_range'.mp hj
+    omega
+  exact key (List.range' 0 [:n].size) (#[] : Array Nat) out₀ hmem (by simp) hT i h
 
 end EthCLLib.Spec

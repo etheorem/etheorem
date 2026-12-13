@@ -3,109 +3,117 @@
 Deferred changes for EthCLSpecs. Each entry records what is left, why it waits, and
 the shape it will take, so a later pass can pick it up whole rather than rediscover it.
 
-## Provable indexing for the remaining total reads
+## Provable indexing: what is left
 
-### What is left
+The indexed reads over the three fork bodies and the framework's extracted helpers
+are proof-carrying. A read whose index is in range by construction carries its bound
+in the term, so no proof over the spec unfolds a read through an `Inhabited` default.
+Two items are left. `bytesToVec` waits on two seam size facts. The write-side port
+still has the element writes to convert.
 
-The error model already splits indexed reads two ways. A read whose index arrives from
+### Deferred: `bytesToVec`
+
+`bytesToVec` (`Spec/Arith.lean`) is the recorded exception among the reads. Its bound
+rests on crypto and root seam facts that do not exist today. The future prerequisites
+are the size facts `(SSZ.hashTreeRoot _).size = 32` and
+`(CryptoBackend.aggregatePubkeys _).size = 48`. The proof-carrying form is the
+one-line change to read through `b[i.val]'h` once either fact lands.
+
+### Deferred: the write-side port
+
+The element writes `{ state with field := state.field.set! i v }` and
+`state.field.modify i f` are the counterpart of the reads, and they are port-only
+work (WS-221 §7.5). SizzLean's `set!` and `modify` leave the collection unchanged
+past the end, and they mask no read. The port reuses the design line below, over the
+same call graph as the reads.
+
+### What is proof-carrying now
+
+The error model splits indexed reads three ways. A read whose index arrives from
 block or external input rejects through `Except IndexError` (`sszGetIdx` / `getAt` /
-`bitlistGetIdx` in `Spec/State.lean`, lifted by `liftErr`); a guarded read with an explicit
-`assert (i < size)` reads the proof-carrying `xs[i]'hb.down` through `assertH`. What stays
-on a total `[i]!` or `vget`, the provability residual, is every read whose index is in
-range by construction but does not yet carry the proof. A proof over one of these unfolds
-through the `Inhabited` default rather than a bounded lookup. The shapes:
+`bitlistGetIdx` in `Spec/State.lean`, lifted by `liftErr`). A guarded read with an
+explicit `assert (i < size)` reads the proof-carrying `xs[i]'h.down` through
+`assertH`. A read whose index is in range by construction carries its bound directly,
+with no default in the term. The third class covers the fork bodies and the
+extracted helpers:
 
-- **Pure data-derived index reads.** The committee and weighted-selection helpers:
-  `computeCommittee`'s permutation and `indices` reads after its position assert, and
-  `cbwsAux`'s `perm`, `effBals`, and `indices` reads. The index is a permutation entry
-  or a position below a length the helper already holds. Approach A or B below, and the
-  invariant lemmas they rest on. The foundational accessors and index-list consumers
-  (`getTotalBalance`, `getTotalActiveBalance`, `getUnslashedParticipatingIndices`,
-  `getInactivityPenaltyDeltas`) read through `getAt` and raise `IndexError` as the pyspec
-  does, so they are outside this residual. A proof parameter on one of them would trade
-  that raise for an obligation on every caller.
-- **Loop and fold bodies.** Reads inside `for i in [0:n]`, `.foldl`, `.map`, `.all` over an
-  array's own indices, where `i < n` holds but sits out of scope. The iteration carries the
-  bound once restructured (`for h : i in [0:n]`, or `.attach` for the membership), the same
-  `.attach` step Approach A uses.
-- **`size - 1` reads.** A few `xs[xs.size - 1]!` (the last withdrawal, the previous
-  consolidation). Each needs a non-emptiness `0 < xs.size` in scope.
-- **`vget` on `Vector`.** The fixed-length reads, most indexed by a `Fin n` from a
-  `Vector.ofFn` or a `[0:n]` loop. These become `v[i]'(…)` from the `Fin`'s `isLt` or the
-  loop bound; `vget` is the total convenience until then.
-- **`[i]?.getD default` on `Array`.** The `.toArray`-local reads that fall back to a default.
-  Where the index is `findIdx?`-derived or loop-bounded they prove in range; where it is
-  untrusted they join the `Except` set instead.
+- **The fork-body reads** (WS-226 / WS-425 / WS-426 / WS-227 / WS-427 / WS-428): the
+  committee and weighted-selection reads, the loop and fold bodies, the `size - 1`
+  reads, the modulo ring reads, the `findIdx`-derived reads, and the `[i]?.getD`
+  sortedness gates. The bound comes from one of three sources, in preference order:
+  `assertH` where the pyspec already asserts (`computeCommittee`'s position,
+  `settleBuilderPayment`'s `paymentIndex`); a refined return at a producer seam
+  (`validatorIndexByPubkey?` comes back as a `Fin` over the registry length); and a
+  local discharge (`Fin.isLt`, `for h : i in [0:n]`, `omega`, `.attach` membership).
+- **The `Fulu/Transition.lean` reads** (WS-229): `processRandao`'s digest byte reads,
+  bounded by the digest seam (`sha_size`), and `processSyncAggregate`'s
+  participant-pubkey reads, bounded by `EthCLLib.Spec.lt_of_mem_trueIndices` (the
+  `trueIndices` walk only reports positions below the bitvector's length, which
+  `syncCommitteeBits` shares with `pubkeys`).
+- **The extracted helpers** take their bound as a proof argument (WS-223):
+  `vecSliceEq` (WS-225), `vget` (WS-230), `shiftWindow` (WS-429), and the digest
+  reads `le2` / `le8` (WS-430), whose bounds rest on the seam fact
+  `sha_size : (sha b).size = 32` (WS-424).
 
-The last three shapes are local discharges, `Fin.isLt`, a non-emptiness hypothesis, a loop
-`omega`, that `get_elem_tactic` closes at the read with no new lemma. The first two need
-the invariant lemmas, so they set the pace (see the constraint below).
+### What stays total, by design
 
-Outside this residual, and staying as they are: the element writes
-`{ state with field := state.field.set! i v }` and `state.field.modify i f`. SizzLean's
-`set!` and `modify` leave the collection unchanged past the end. They are total by design,
-and they mask no read.
+- **The `computeDomain` domain-type read** (`Spec/SigningRoot.lean`): `getDomain`
+  passes its own `domainType` parameter through, so no caller-side length bound is
+  decidable where the call elaborates. Every value that reaches it is a 4-byte
+  `Const.domain*` constant, so the read is in range (recorded at WS-225).
+- **`applyDeltas`' delta-array reads** (`Fulu/EpochProcessing.lean`, inherited by
+  Gloas and Heze): `rewards[i]!` / `penalties[i]!` over `Array.replicate
+  state.validators.size` arrays. The producers fill the arrays through `setAt` inside
+  a loop, so a refined return needs a loop invariant the body cannot discharge
+  locally, and the reads' bound also needs `increaseBalance` / `decreaseBalance` to
+  keep `validators.size` across calls. The reads keep the documented total form and
+  are recorded here.
+- **`processProposerLookahead`'s fill read** (`newProposers[k.val]!`, same file): the
+  fill's offset runs below one epoch, but no bound source carries the proof in the
+  body. The producer's one-per-slot length lives in the theorem
+  `getBeaconProposerIndices_size` (`Proofs/Fulu/EpochProcessing.lean`), which the
+  body cannot cite across the import cycle, and `getBeaconProposerIndices` returns
+  an `Array` with no length in its type. The theorem is the recorded justification,
+  and the read stays total.
+- **`Option.getD` config and metadata defaults**: `cmeta.forkEpoch.getD 0` (Gloas
+  and Heze `Interface.lean`; the config field is an `Option` and `0` is the pyspec's
+  unset-fork default) and `cond.raw.reprint.getD "assertion"` (`Spec/Assert.lean`;
+  the assert descriptor's metadata fallback). A missing value supplies the default.
+- **Map-lookup defaults**: the `FcMap` total-read definition (`Spec/FiniteMap.lean`)
+  and the Heze fork-choice `.get(key, FcMap.empty)` sites (`Heze/ForkChoice.lean`):
+  the pyspec's `dict.get(key, default)` shape, total by design.
 
-### Approach A: a proof parameter
+Everything else the sweep matches is comment text, proof-side (`EthCLSpecs/Proofs/`)
+citations of the proof-carrying reads, the `PySpecTests` harness (out of scope by
+design), or a name match with no read on the line: the sweep's `getD` pattern hits
+every `getDomain` call site and the proof-carrying `vget` definition, which index
+nothing at those positions.
 
-A query that reads `validators[i]` for `i` drawn from `indices` takes the bound as an
-optional proof, Lean's `autoParam`:
+### The invariant lemmas, recorded for the port's write-side pass
 
-```lean
-forkdef getTotalBalance (state : State) (indices : Array ValidatorIndex)
-    (hvalid : ∀ i ∈ indices, i.toPlainNat < state.validators.size := by …) :
-    Checked Gwei := do
-  let validators := state.validators
-  let total ← indices.attach.foldlM (fun acc ⟨i, hi⟩ =>
-    acc + (validators[i.toPlainNat]'(hvalid i hi)).effectiveBalance) (0 : Gwei)
-  return max total Const.effectiveBalanceIncrementG
-```
+Two invariants are recorded here as material for that pass:
+`getActiveValidatorIndices` returns in-range indices (`∀ vi ∈ result,
+vi.toPlainNat < state.validators.size`), and the parallel-length invariant
+`state.balances.size = state.validators.size`. WS-223 left both unstated: their
+read-side consumers raise where the pyspec raises, and the helpers' bounds follow
+from their definitions, so no in-scope consumer exists. The write-side pass, where
+element writes meet the same call graph, is their consumer.
 
-The sketch uses `getTotalBalance` because its call graph shows the cost. The
-implemented body reads through `getAt` and raises `IndexError` instead (see the first
-shape above). The fold runs over `indices.attach`, so each step carries
-`hi : i ∈ indices`, and `hvalid i hi` discharges the read's bound. A plain `foldlM`
-lambda gives `i` but no membership, which is why `.attach` is needed. The read is then
-`[i]'(…)`, proof-carrying, with no default. The checked `Gwei` add keeps its range
-fault, so the result stays `Checked`.
+### The design line: Approach A and Approach B
 
-The definition site changes little: the parameter, `foldlM` to `attach.foldlM`, and the
-proof term in place of the raising read. The cost lands at the callers. The default tactic cannot
-prove `∀ i ∈ indices, …` for an arbitrary `indices`, so each call site owes the proof. A
-spike on `getTotalBalance` with a `by sorry` default put the obligation at
-`getTotalActiveBalance`, the reward-delta helpers, and the Gloas mirrors. The way to make
-most call sites free is a small set of invariant lemmas the default tactic can find:
+The two shapes for threading a bound stay the reference for later work on the same
+call graph, and the spec bodies cite them by name:
 
-- `getActiveValidatorIndices` returns in-range indices,
-  `∀ vi ∈ result, vi.toPlainNat < state.validators.size`, a loop invariant over its
-  `for h : i in [0 : validators.size]` and the checked `CLUint64.ofNat? i` cast.
-- the parallel-length invariant `state.balances.size = state.validators.size`, for the
-  reward and penalty reads that index `balances` at a validator index.
+- **Approach A: a proof parameter.** A query that reads `validators[i]` for `i` drawn
+  from `indices` takes the bound as an optional proof, Lean's `autoParam`. The cost
+  lands at the callers, and the way to make most call sites free is the small set of
+  invariant lemmas above, registered for `grind` / `aesop`.
+- **Approach B: a refined index-list or return type (preferred).** Bundle the proof
+  into the type at the producer, so the proof moves with the data and consumers
+  carry no obligation. `validatorIndexByPubkey?`'s `Fin state.validators.size`
+  result is the example. It changes the producer's signature once instead of
+  restating the invariant at every consumer.
 
-With those registered for `grind` / `aesop`, the `autoParam` default discharges at the
-call sites and the consumers read as before.
-
-### Approach B: a refined index-list type (preferred)
-
-Bundle the proof into the index-list type instead of a per-call argument:
-
-```lean
-abbrev ValidIndices (state : State) :=
-  { idx : Array ValidatorIndex // ∀ i ∈ idx, i.toPlainNat < state.validators.size }
-```
-
-`getActiveValidatorIndices` returns `Checked (ValidIndices state)`, proving validity once
-at the producer, and `getTotalBalance` consumes it. The proof moves with the data through the
-call graph, so consumers carry no obligation. This changes the index-list signatures, and
-in exchange the invariant is proved in one place rather than restated at every consumer.
-It is the cleaner threading and the one to reach for first.
-
-### Constraint: land it whole, with no interim `sorry`
-
-Approaches A and B rest on the invariant lemmas. Until those exist, the index-list proof
-obligations can only be filled by `sorry`, which the build reports as a warning on every
-affected declaration. We will not carry that interim state. The data-derived reads wait
-until the lemmas and the threading land together, so the build stays clean throughout. The
-local-discharge shapes (loop, `size - 1`, `vget`) need no lemma and could land sooner; they
-are grouped into the same pass so the read surface changes once. Every total read is correct
-already; each gains a proof when the pass runs.
+Both rest on the same constraint: land the change whole, with no interim `sorry`.
+`just lint` gates `sorry`, so a proof obligation opens and closes in the same
+change.
