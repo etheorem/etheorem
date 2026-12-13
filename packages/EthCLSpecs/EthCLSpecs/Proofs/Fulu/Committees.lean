@@ -15,11 +15,12 @@ These two lemmas are the length and range parts of the shuffle's bijection claim
 no `@[characterizes]` tag: the main contract is that the positions are a permutation of
 `[0, index_count)`, and that also needs injectivity, which stays open.
 
-`computeCommittee` (`Fulu/Committees.lean:143-183`) cannot cite these lemmas. This module
-imports the fork body, and each child fork re-elaborates the body against its own shuffle.
-So the body proves the same two facts inline, through tactics that unfold the shuffle by its
-unqualified name. Gloas and Heze inherit `computeShuffledPermutation` as separate constants,
-and these theorems say nothing about those.
+`computeCommittee` (`Fulu/Committees.lean:143-183`) and `computeBalanceWeightedSelection`
+(`Fulu/Committees.lean:283-314`) cannot cite these lemmas. This module imports the fork body,
+and each child fork re-elaborates the body against its own shuffle. So each body proves the
+same two facts inline, through tactics that unfold the shuffle by its unqualified name.
+Gloas and Heze inherit `computeShuffledPermutation` as separate constants, and these
+theorems say nothing about those.
 -/
 
 set_option autoImplicit false

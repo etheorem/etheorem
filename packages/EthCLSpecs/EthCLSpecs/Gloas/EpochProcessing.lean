@@ -218,7 +218,7 @@ This overrides the Fulu loop. An empty active set rejects on the selection's
 `assert total > 0`, the assert class, where Fulu raises `ZeroDivisionError`. The inherited
 `getNextSyncCommittee` below late-binds its index draw to this Gloas copy. -/
 forkdef getNextSyncCommitteeIndices (state : State) :
-    Except StateTransitionError (Array ValidatorIndex) := do
+    Except StateTransitionError (Vector ValidatorIndex Const.syncCommitteeSize) := do
   let epoch ← currentEpochOf state + 1
   let seed ← getSeed state epoch Const.domainSyncCommittee
   let active ← getActiveValidatorIndices state epoch
