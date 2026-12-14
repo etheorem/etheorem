@@ -48,7 +48,7 @@ extracted helpers:
   local discharge (`Fin.isLt`, `for h : i in [0:n]`, `omega`, `.attach` membership).
 - **The `Fulu/Transition.lean` reads** (WS-229): `processRandao`'s digest byte reads,
   bounded by the digest seam (`sha_size`), and `processSyncAggregate`'s
-  participant-pubkey reads, bounded by `EthCLLib.Spec.lt_of_mem_trueIndices` (the
+  participant-pubkey reads, bounded by `EthCLLib.Spec.Bitvector.lt_of_mem_trueIndices` (the
   `trueIndices` walk only reports positions below the bitvector's length, which
   `syncCommitteeBits` shares with `pubkeys`).
 - **The extracted helpers** take their bound as a proof argument (WS-223):
