@@ -17,16 +17,18 @@ forms are the `Max` / `Min` instances and `CLUint64.saturatingSub`.
 through `UIntToBytes`, removing the 4-versus-8-byte serialization bug class by
 never letting the author pick the width by hand.
 
-The collection helpers (`sszDrop`, `vget`, `bitGet` / `bitSet`) are total. A bit write
+The collection helpers (`sszDrop`, `bitGet` / `bitSet`) are total. A bit write
 past the end changes nothing, and an out-of-range read returns the default. Use them
 only at a position the caller already knows is in range, such as a fixed byte offset.
-A read where the pyspec can raise `IndexError` goes through the size-aware
-`sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
+`vget`, `vecSliceEq`, and `shiftWindow` take their bounds as proofs, so their reads
+cannot leave the vector. A read where the pyspec can raise `IndexError` goes through the
+size-aware `sszGetIdx` / `getAt` (`Spec/State.lean`, `SPEC_ARITHMETIC.md` §4.6).
 `sszOfArray` takes a proof that the array fits. A list whose length is known only at
 run time goes through `sszOfArrayM` (`Spec.Header`), which raises as the spec's
-`List[T, N](...)` does. A boxed-state field reads and writes through SizzLean's
-`sszGet` / `sszUpdate` index forms: `f[i]` rejects on a miss, and the total `f[i]!`
-is for an index already known to be in range.
+`List[T, N](...)` does. An element of a state field whose index is in range reads as
+`state.f[i]'h`, with the bound in the term. The write `{ state with f := state.f.set! i v }`
+stays total: `set!` leaves the collection unchanged past the end, so the write is for an
+index already known to be in range.
 -/
 
 set_option autoImplicit false
@@ -40,9 +42,7 @@ namespace EthCLLib.Spec
 The variable-length SSZ collection types a spec body names in container fields and
 signatures live in `SizzLean.Repr`. Re-export them here so `open EthCLLib.Spec`
 alone brings the author surface into scope (`SPEC_AUTHORING_MODEL.md` §3.2), with
-no second `open SizzLean.Repr`. The fixed-length `Vector` is core Lean; the boxed
-`State` representation (`SizzLean.Cache`) stays behind `sszGet` / `sszUpdate` and is
-deliberately not re-exported. -/
+no second `open SizzLean.Repr`. The fixed-length `Vector` is core Lean. -/
 export SizzLean.Repr (SSZList Bitvector Bitlist ProgressiveList ProgressiveBitlist)
 
 /-! ## `UInt64` arithmetic -/
@@ -128,43 +128,67 @@ positions read `0`); the inverse of `vecToBytes` for a well-sized buffer. -/
 /-- A 32-byte hash-tree-root `ByteArray` as a `Vector UInt8 32`. -/
 @[inline] def bytesToRoot (b : ByteArray) : Vector UInt8 32 := bytesToVec 32 b
 
-/-- First 8 bytes of `b` as a little-endian `Nat` (`bytes_to_uint64`). -/
-def le8 (b : ByteArray) : Nat :=
-  (List.range 8).foldl (fun acc i => acc + (b.get! i).toNat * (256 ^ i)) 0
+/-- First 8 bytes of `b` as a little-endian `Nat` (`bytes_to_uint64`). The caller bounds
+the buffer: `h` carries `8 ≤ b.size`, so every read is proof-carrying. The pyspec caller
+reads a 32-byte digest, and `sha_size` discharges `h` there. `k : Fin 8` from
+`List.finRange` gives `k.val < 8`, and `omega` joins it with `h` into each read's bound. -/
+def le8 (b : ByteArray) (h : 8 ≤ b.size) : Nat :=
+  (List.finRange 8).foldl
+    (fun acc k => acc + (b[k.val]'(by have := k.isLt; omega)).toNat * (256 ^ k.val)) 0
 
 /-- 4 little-endian bytes of a `Nat` (`int.to_bytes(4, "little")`). -/
 def u32leBytes (x : Nat) : ByteArray :=
   ⟨Array.ofFn (n := 4) (fun i => UInt8.ofNat ((x >>> (8 * i.val)) % 256))⟩
 
-/-- Two bytes at offset `off` as a little-endian `Nat` (`bytes_to_uint64` on 2 bytes). -/
-def le2 (b : ByteArray) (off : Nat) : Nat := (b.get! off).toNat + (b.get! (off + 1)).toNat * 256
+/-- Two bytes at offset `off` as a little-endian `Nat` (`bytes_to_uint64` on 2 bytes). The
+caller bounds the window: `h` carries `off + 2 ≤ b.size`, so both reads are proof-carrying. -/
+def le2 (b : ByteArray) (off : Nat) (h : off + 2 ≤ b.size) : Nat :=
+  (b[off]'(by omega)).toNat + (b[off + 1]'(by omega)).toNat * 256
 
 /-! ## Collections (total) -/
 
-/-- Read a `Vector` element by `Nat` index; the default past the end. -/
-@[inline] def vget {α : Type} [Inhabited α] {n : Nat} (v : Vector α n) (i : Nat) : α :=
-  v.toArray[i]!
+/-- Read a `Vector` element by `Nat` index the caller bounds: `h` carries `i < n`, so
+the read cannot leave the vector and takes no default. The proof-carrying form of the
+old total read (`v.toArray[i]!` with an `Inhabited` default past the end): a read that
+is in range today reads the same element. -/
+@[inline] def vget {α : Type} {n : Nat} (v : Vector α n) (i : Nat) (h : i < n) : α :=
+  v[i]'h
 
 /-- Whether the `len`-long slice of `a` at offset `aOff` equals the slice of `b` at offset
-`bOff`, element by element (out-of-range positions read each vector's default, like `vget`).
-Names the fixed-window byte comparison the withdrawal-credential / execution-address checks
-repeat (`vecSliceEq creds 12 address 0 20`), so the slice's index arithmetic is written once. -/
-@[inline] def vecSliceEq {α : Type} [BEq α] [Inhabited α] {n m : Nat}
-    (a : Vector α n) (aOff : Nat) (b : Vector α m) (bOff len : Nat) : Bool :=
-  (List.range len).all (fun k => vget a (aOff + k) == vget b (bOff + k))
+`bOff`, element by element. Names the fixed-window byte comparison the withdrawal-credential /
+execution-address checks repeat (`vecSliceEq creds 12 address 0 20`), so the slice's index
+arithmetic is written once.
+
+Both slices must fit their vectors: `ha` and `hb` carry that bound, and each read is
+proof-carrying. The two bounds are `autoParam`s (`:= by decide`). Every caller passes literal
+offsets against fixed-length vectors, so `decide` closes them where the call elaborates and
+the call reads as the pyspec slice comparison. A caller with a symbolic offset passes the
+proofs by name. `k : Fin len` from `List.finRange` gives `k.val < len`, and `omega` joins it
+with `ha` / `hb` into each read's bound. -/
+@[inline] def vecSliceEq {α : Type} [BEq α] {n m : Nat}
+    (a : Vector α n) (aOff : Nat) (b : Vector α m) (bOff len : Nat)
+    (ha : aOff + len ≤ n := by decide) (hb : bOff + len ≤ m := by decide) : Bool :=
+  (List.finRange len).all (fun k => a[aOff + k.val]'(by omega) == b[bOff + k.val]'(by omega))
 
 /-- Shift a ring-window down by `shift` and refill the tail. The first `keep` slots copy `v`
-read forward by `shift` (`vget`, defaulting past the end); the remaining `m - keep` slots come
-from `fill` keyed by the tail offset `j - keep`. Names the "shift the window down by
-`SLOTS_PER_EPOCH` and pad" step the ePBS rolling windows repeat
-(`process_builder_pending_payments`, `process_ptc_window`), so the threshold and the shift
-offset are written once. The output length matches the source, so it drops straight into the
-`Vector`-typed field it updates. The pad shape is the caller's: a constant (`fun _ => empty`)
-or an index-keyed refill (`fun k => fresh[k]!`). -/
-@[inline] def shiftWindow {α : Type} [Inhabited α] {m : Nat}
-    (v : Vector α m) (shift keep : Nat) (fill : Nat → α) : Vector α m :=
+read forward by `shift`; the remaining `m - keep` slots come from `fill` keyed by the tail
+offset `j - keep`. Names the "shift the window down by `SLOTS_PER_EPOCH` and pad" step the
+rolling windows repeat (`process_proposer_lookahead`, `process_builder_pending_payments`,
+`process_ptc_window`), so the threshold and the shift offset are written once. The output
+length matches the source, so it drops straight into the `Vector`-typed field it updates.
+
+Both reads carry their bounds. `h` says the kept prefix, read forward by `shift`, fits the
+window, so slot `j < keep` reads `v[j + shift]` with no default. `fill` takes its offset as
+a `Fin (m - keep)`, so an index-keyed refill (`fun k => fresh[k.val]'…`) gets the offset's
+bound from `k.isLt`. A constant pad ignores it (`fun _ => empty`). Each caller discharges
+`h` from its field's length, the `Vector` type index. -/
+@[inline] def shiftWindow {α : Type} {m : Nat}
+    (v : Vector α m) (shift keep : Nat) (fill : Fin (m - keep) → α)
+    (h : keep + shift ≤ m) : Vector α m :=
+  -- `hj` names the branch condition, so each arm's bound joins it with `j.isLt` and `h`.
   Vector.ofFn (fun j : Fin m =>
-    if j.val < keep then vget v (j.val + shift) else fill (j.val - keep))
+    if hj : j.val < keep then v[j.val + shift]'(by omega)
+    else fill ⟨j.val - keep, by have := j.isLt; omega⟩)
 
 /-- A `UInt64` taken mod `n` lands in `[0, n)` once read back as a `Nat`, given `n`
 positive and in range. The bound behind `vmodGet`, the proof-carrying read into a
@@ -262,5 +286,66 @@ def Bitvector.trueIndices {n : Nat} (bv : Bitvector n) : Array Nat := Id.run do
   for i in [0:n] do
     if bitGet bv i then out := out.push i
   return out
+
+/-- Every position a `Bitvector n`'s `trueIndices` reports is below the bitvector's
+length: the walk pushes only positions from its `[0:n]` iteration, so the sync-aggregate
+participant select reads the committee pubkeys proof-carrying at each reported position. -/
+theorem lt_of_mem_trueIndices {n : Nat} (bv : Bitvector n) {i : Nat}
+    (h : i ∈ Bitvector.trueIndices bv) : i < n := by
+  have key : ∀ l : List Nat, ∀ acc out : Array Nat,
+      (∀ j ∈ l, j < n) → (∀ j ∈ acc, j < n) →
+      (forIn (m := Id) l acc (fun (j : Nat) (s : Array Nat) =>
+        if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+        else pure (ForInStep.yield s))) = pure out →
+      ∀ j ∈ out, j < n := by
+    intro l
+    induction l with
+    | nil =>
+      intro acc out _ hacc hfor
+      have hao : acc = out := hfor
+      subst hao
+      exact hacc
+    | cons a l ih =>
+      intro acc out hL hacc hfor
+      simp only [List.forIn_cons] at hfor
+      by_cases hba : bitGet bv a = true
+      · simp only [hba, ↓reduceIte] at hfor
+        have hfor' : forIn (m := Id) l (acc.push a)
+            (fun (j : Nat) (s : Array Nat) =>
+              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+              else pure (ForInStep.yield s)) = pure out := hfor
+        refine ih (acc.push a) out ?_ ?_ hfor'
+        · intro j hj
+          exact hL j (by simp [hj])
+        · intro j hj
+          rcases Array.mem_push.mp hj with hmem | rfl
+          · exact hacc _ hmem
+          · exact hL j (by simp)
+      · have hbf : bitGet bv a = false := by
+          cases hb : bitGet bv a with
+          | false => rfl
+          | true => exact absurd hb hba
+        simp only [hbf] at hfor
+        have hfor' : forIn (m := Id) l acc
+            (fun (j : Nat) (s : Array Nat) =>
+              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
+              else pure (ForInStep.yield s)) = pure out := hfor
+        exact ih acc out (fun j hj => hL j (by simp [hj])) hacc hfor'
+  unfold Bitvector.trueIndices at h
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at h
+  obtain ⟨out₀, hT⟩ : ∃ out₀ : Array Nat,
+      (forIn (m := Id) (List.range' 0 [:n].size) (#[] : Array Nat)
+        (fun (i : Nat) (s : Array Nat) =>
+          if bitGet bv i = true then pure (ForInStep.yield (s.push i))
+          else pure (ForInStep.yield s)) : Array Nat) = out₀ :=
+    ⟨_, rfl⟩
+  rw [hT] at h
+  have hmem : ∀ j ∈ List.range' 0 [:n].size, j < n := by
+    intro j hj
+    have hsz : [:n].size = n := by simp [Std.Legacy.Range.size]
+    rw [hsz] at hj
+    obtain ⟨k, hk, hjk⟩ := List.mem_range'.mp hj
+    omega
+  exact key (List.range' 0 [:n].size) (#[] : Array Nat) out₀ hmem (by simp) hT i h
 
 end EthCLLib.Spec

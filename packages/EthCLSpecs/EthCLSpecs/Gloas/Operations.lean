@@ -37,7 +37,7 @@ rejects. The pyspec's pubkey read `state.validators[i]` raises `IndexError` for 
 past the registry. This body is a pure `Bool`, so it returns `false` there, and the caller's
 `assert` raises the assert class. The runner catches both classes. Declared before the inherited slashings handlers so their calls bind here. -/
 forkdef isValidIndexedAttestation (state : State) (a : IndexedAttestation) : Bool :=
-  let validators := sszGet state validators
+  let validators := state.validators
   let idx := a.attestingIndices.toArray
   let cap := Const.maxValidatorsPerCommittee * Const.maxCommitteesPerSlot
   if idx.size == 0 || idx.size > cap || !strictlySorted idx then false
@@ -85,8 +85,8 @@ forkdef toBuilderIndex (vi : ValidatorIndex) : Checked BuilderIndex :=
 bare list index, so an out-of-range index raises `IndexError` through `getAt`. -/
 forkdef isActiveBuilder (state : State) (builderIndex : BuilderIndex) :
     Except StateTransitionError Bool := do
-  let builder ← liftErr (getAt (sszGet state builders) builderIndex)
-  pure (builder.depositEpoch < (sszGet state finalizedCheckpoint).epoch &&
+  let builder ← liftErr (getAt state.builders builderIndex)
+  pure (builder.depositEpoch < state.finalizedCheckpoint.epoch &&
     builder.withdrawableEpoch == Const.farFutureEpoch)
 /-- `get_scheduled_gas_limit(epoch)` (EIP-8261, new at v1.7.0-beta.4,
 `gloas/beacon-chain.md:1155-1162`): the gas limit of the latest `GAS_LIMIT_SCHEDULE` entry at
@@ -103,9 +103,9 @@ that order. The accumulator is a `Gwei` and each `balance += …amount` is the c
 add (`SPEC_ARITHMETIC.md` §3.2, the `sum` row), so the fold carries its fault. -/
 forkdef getPendingBalanceToWithdrawForBuilder (state : State) (builderIndex : BuilderIndex) :
     Checked Gwei := do
-  let w ← (sszGet state builderPendingWithdrawals).val.foldlM
+  let w ← state.builderPendingWithdrawals.val.foldlM
     (fun acc x => if x.builderIndex == builderIndex then acc + x.amount else pure acc) (0 : Gwei)
-  (sszGet state builderPendingPayments).toArray.foldlM
+  state.builderPendingPayments.toArray.foldlM
     (fun acc p => if p.withdrawal.builderIndex == builderIndex then acc + p.withdrawal.amount else pure acc) w
 /-- `builderPaymentIndex`: the ring slot for `slot`'s `BuilderPendingPayment`, given whether
 `slot` falls in the *current* epoch (`current = true`) versus the previous one.
@@ -144,20 +144,23 @@ checked `Epoch` addition, so it binds (`SPEC_ARITHMETIC.md` §4.3) and raises pa
 `2^64 - 1` before the store records it. -/
 forkdef initiateBuilderExit (builderIndex : BuilderIndex) : StateTransition Unit := do
   let state ← get
-  let _builder ← sszGetIdx (sszGet state builders) builderIndex
+  let _builder ← sszGetIdx state.builders builderIndex
   let epoch := currentEpochOf state
   let withdrawableEpoch ← epoch + Const.minBuilderWithdrawabilityDelay
   -- `toPlainNat`: the raising read above proved `builderIndex` in range for this list.
   modifyState fun state =>
-    sszModify state builders[builderIndex.toPlainNat]! as b => { b with withdrawableEpoch := withdrawableEpoch }
+    { state with builders := state.builders.modify builderIndex.toPlainNat fun b =>
+        { b with withdrawableEpoch := withdrawableEpoch } }
 /-- `get_index_for_new_builder` (`gloas/minimal.py:8203-8207`): a recyclable slot
 (withdrawable + zero balance) or the end. Each return is the `BuilderIndex(...)` cast of a
 plain position, the pyspec's checked narrowing, so the result is `Checked`. -/
 forkdef getIndexForNewBuilder (state : State) : Checked BuilderIndex := do
-  let bs := (sszGet state builders).toArray
+  let bs := state.builders.toArray
   let epoch := currentEpochOf state
-  for i in [0:bs.size] do
-    if (bs[i]?.getD default).withdrawableEpoch ≤ epoch && (bs[i]?.getD default).balance == 0 then
+  -- `h : i ∈ [0:bs.size]` bounds the `bs[i]` reads below, the pyspec's plain loop over
+  -- the builder list's positions.
+  for h : i in [0:bs.size] do
+    if bs[i].withdrawableEpoch ≤ epoch && bs[i].balance == 0 then
       return ← CLUint64.ofNat? i
   CLUint64.ofNat? bs.size
 /-- `withdrawal_credentials[12:]` as a 20-byte execution address. -/
@@ -181,16 +184,19 @@ with a valid proof-of-possession, stamped `PAYLOAD_BUILDER_VERSION`. -/
 forkdef applyDepositForBuilder (pubkey : BLSPubkey) (wc : Bytes32) (amount : Gwei)
     (sig : BLSSignature) (slot : Slot) : StateTransition Unit := do
   let state ← get
-  match (sszGet state builders).findIdx? (·.pubkey == pubkey) with
+  match state.builders.toArray.findFinIdx? (·.pubkey == pubkey) with
   | some builderIndex =>
       -- `BuilderIndex(builder_pubkeys.index(pubkey))`: the read is in range, because
-      -- `findIdx?` returned the position. The cast is omitted and cannot raise: the builder
+      -- `findFinIdx?` returned the position — it comes back as a
+      -- `Fin state.builders.size`, the registry bound, as `validatorIndexByPubkey?` does
+      -- (Approach B of `FUTURE_WORK.md`). The cast is omitted and cannot raise: the builder
       -- list is a `ProgressiveList`, and a Lean array holds fewer than `2^61` entries.
       -- `builder.balance += amount`: the checked `Gwei` add, bound here; the store
       -- writes the value the add returned.
-      let newBalance ← (sszGet state builders[builderIndex]!).balance + amount
+      let newBalance ← state.builders[builderIndex].balance + amount
       modifyState fun state =>
-        sszModify state builders[builderIndex]! as b => { b with balance := newBalance }
+        { state with builders := state.builders.modify builderIndex.val fun b =>
+            { b with balance := newBalance } }
   | none =>
     if isValidDepositSignature pubkey wc amount sig then
       addBuilderToRegistry pubkey Const.payloadBuilderVersion (addressOfCred wc) amount slot
@@ -202,12 +208,12 @@ deposits) queued. The builder-pubkey set is reread each iteration because
 `applyDepositForBuilder` can append a builder. -/
 forkdef onboardBuildersFromPendingDeposits : StateTransition Unit := do
   let state ← get
-  let validatorPubkeys := (sszGet state validators).map (·.pubkey)
+  let validatorPubkeys := state.validators.map (·.pubkey)
   let mut kept : Array PendingDeposit := #[]
 
-  for d in (sszGet state pendingDeposits) do
+  for d in state.pendingDeposits do
     let state ← get
-    let builderPubkeys := (sszGet state builders).map (·.pubkey)
+    let builderPubkeys := state.builders.map (·.pubkey)
     let keep :=
       validatorPubkeys.contains d.pubkey ||
       (!builderPubkeys.contains d.pubkey &&
@@ -220,7 +226,7 @@ forkdef onboardBuildersFromPendingDeposits : StateTransition Unit := do
   -- `pendingDeposits` is a progressive list at the pin: the kept deposits go back
   -- whole, with no `PENDING_DEPOSITS_LIMIT` cap and no `.listFull` raise.
   let keptList : ProgressiveList PendingDeposit := ⟨kept⟩
-  modifyState fun state => sszUpdate state with pendingDeposits := keptList
+  modifyState fun state => { state with pendingDeposits := keptList }
 
 /-- `initialize_ptc_window(state)` (`gloas/fork.md:37-56`): the cached PTC window that seeds
 a Gloas state at the fork. The first `SLOTS_PER_EPOCH` entries (the previous epoch, which has
@@ -264,7 +270,7 @@ pre-state; these two steps read and write the Gloas state, so they run on it, in
 order. -/
 forkdef completeUpgradeToGloas : StateTransition Unit := do
   let window ← liftErr ((initializePtcWindow (← get)).mapM id)
-  modifyState fun state => sszUpdate state with ptcWindow := window
+  modifyState fun state => { state with ptcWindow := window }
   onboardBuildersFromPendingDeposits
 
 /-! ## EIP-8282 builder-request handlers
@@ -291,16 +297,16 @@ epoch is pushed back out before the balance increases. -/
 forkdef processBuilderDepositRequest (request : BuilderDepositRequest) : StateTransition Unit := do
   if !isBuilderWithdrawalCredential request.withdrawalCredentials then return
   let state ← get
-  match (sszGet state builders).findIdx? (·.pubkey == request.pubkey) with
+  match state.builders.findIdx? (·.pubkey == request.pubkey) with
   | none =>
     if isValidBuilderDepositSignature request then
       addBuilderToRegistry request.pubkey Const.payloadBuilderVersion
-        (addressOfCred request.withdrawalCredentials) request.amount (sszGet state slot)
+        (addressOfCred request.withdrawalCredentials) request.amount state.slot
   | some idx =>
     -- `builder_index = BuilderIndex(builder_pubkeys.index(request.pubkey))`: the checked
     -- cast, then the `state.builders[builder_index]` read.
     let builderIndex ← CLUint64.ofNat? idx
-    let b ← sszGetIdx (sszGet state builders) builderIndex
+    let b ← sszGetIdx state.builders builderIndex
     let epoch := currentEpochOf state
     -- "If exited and swept, reset the withdrawable epoch": the reset sum is the checked
     -- `Epoch` add, formed only in the reset branch and bound there (`SPEC_ARITHMETIC.md`
@@ -311,8 +317,8 @@ forkdef processBuilderDepositRequest (request : BuilderDepositRequest) : StateTr
     let newBalance ← b.balance + request.amount
     -- `toPlainNat`: the raising read above proved `builderIndex` in range for this list.
     modifyState fun state =>
-      sszModify state builders[builderIndex.toPlainNat]! as b =>
-        { b with balance := newBalance, withdrawableEpoch := withdrawable }
+      { state with builders := state.builders.modify builderIndex.toPlainNat fun b =>
+          { b with balance := newBalance, withdrawableEpoch := withdrawable } }
 
 /-- `process_builder_exit_request` (EIP-8282): an EL-triggered builder exit. A no-op
 unless the pubkey names an active builder whose registered execution address matches the
@@ -320,13 +326,13 @@ request's `source_address` and that has no pending balance to withdraw; otherwis
 initiates the builder's exit. -/
 forkdef processBuilderExitRequest (request : BuilderExitRequest) : StateTransition Unit := do
   let state ← get
-  match (sszGet state builders).findIdx? (·.pubkey == request.pubkey) with
+  match state.builders.findIdx? (·.pubkey == request.pubkey) with
   | none => pure ()
   | some idx =>
     -- `builder_index = BuilderIndex(builder_pubkeys.index(request.pubkey))`: the checked
     -- cast, then the `state.builders[builder_index]` read (`gloas/minimal.py:8266-8267`).
     let builderIndex ← CLUint64.ofNat? idx
-    let builder ← sszGetIdx (sszGet state builders) builderIndex
+    let builder ← sszGetIdx state.builders builderIndex
     -- Python's gate ladder returns early before the pending balance computes
     -- (`gloas/mainnet.py:8277-8281`), so the checked fold binds only in the
     -- branch that reaches it.
@@ -371,8 +377,8 @@ overflows). So the source check comes last, and a mismatched source cannot turn 
 into the caught assert (`SPEC_ARITHMETIC.md` §1). -/
 forkdef getAttestationParticipationFlagIndices (state : State) (data : AttestationData)
     (inclusionDelay : Slot) (parentSlot : Slot) : StateTransition (Option (Array CLUint64)) := do
-  let justified := if data.target.epoch == currentEpochOf state then sszGet state currentJustifiedCheckpoint
-                   else sszGet state previousJustifiedCheckpoint
+  let justified := if data.target.epoch == currentEpochOf state then state.currentJustifiedCheckpoint
+                   else state.previousJustifiedCheckpoint
   let isMatchingSource := data.source.epoch == justified.epoch && data.source.root == justified.root
 
   let targetRoot ← getBlockRoot state data.target.epoch
@@ -385,7 +391,7 @@ forkdef getAttestationParticipationFlagIndices (state : State) (data : Attestati
   let payloadMatches : Bool :=
     if sameSlot then true
     else
-      let bit := bitGet (sszGet state executionPayloadAvailability)
+      let bit := bitGet state.executionPayloadAvailability
         (parentSlot % Const.slotsPerHistoricalRootDiv).toPlainNat
       -- `Uint64(data.index) == Uint64(payload_index)`: the bit casts to `0` or `1`.
       data.index == (if bit then (1 : CommitteeIndex) else 0)
@@ -428,7 +434,7 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
   -- `uncaughtFault`. The add binds after the two epoch asserts above, in Python's evaluation
   -- order, and before the inclusion-slot assert.
   let inclusionSlot ← data.slot + Const.minAttestationInclusionDelay
-  assert (inclusionSlot ≤ sszGet state slot)
+  assert (inclusionSlot ≤ state.slot)
   assert (data.index < 2)
 
   -- Every committee index is valid and non-empty; the bitfield covers them all.
@@ -439,7 +445,7 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
   -- Resolve the participation flags, then validate the aggregate signature. The
   -- inclusion delay is the pyspec's checked `state.slot - data.slot`, bound at the
   -- argument position Python evaluates it.
-  let inclusionDelay ← (sszGet state slot) - data.slot
+  let inclusionDelay ← state.slot - data.slot
   let flagIndices ← match ← getAttestationParticipationFlagIndices state data inclusionDelay parentSlot with
     | some f => pure f
     | none   => throw (StateTransitionError.assert "attestation participation flags")
@@ -455,8 +461,24 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
   -- `get_attestation_participation_flag_indices` above already ran the same call on the same
   -- `state` and `data`, and the flag writes leave `slot` and `block_roots` unchanged.
   let sameSlot ← isAttestationSameSlot state data
+  -- `slot % SLOTS_PER_EPOCH` reads back below `SLOTS_PER_EPOCH` by the proved-total
+  -- divisor view (`SPEC_ARITHMETIC.md` §4.2) — the fact the ring slot's bound needs.
+  have hMod : (data.slot % Const.slotsPerEpochDiv).toPlainNat < Const.slotsPerEpoch := by
+    rw [show (data.slot % Const.slotsPerEpochDiv) =
+      CLUint64.modPos data.slot Const.slotsPerEpochDiv from rfl,
+      CLUint64.modPos_toPlainNat,
+      show Const.slotsPerEpochDiv.n = Const.slotsPerEpoch from rfl]
+    exact Nat.mod_lt _ Const.slotsPerEpochPos
   let paymentIdx := builderPaymentIndex data.slot currentTarget
-  let payment0 := vget (sszGet state builderPendingPayments) paymentIdx
+  -- The ring slot is below the ring's `2 * SLOTS_PER_EPOCH` length by
+  -- `builderPaymentIndex`'s own shape: one epoch offset plus the remainder.
+  have hIdx : paymentIdx < 2 * Const.slotsPerEpoch := by
+    show (if currentTarget then Const.slotsPerEpoch else 0) +
+      (data.slot % Const.slotsPerEpochDiv).toPlainNat < 2 * Const.slotsPerEpoch
+    split
+    · omega
+    · omega
+  let payment0 := state.builderPendingPayments[paymentIdx]'hIdx
   let mut stateAcc := state
   -- `proposer_reward_numerator = 0` starts plain; the first
   -- `get_base_reward(state, index) * weight` makes it a `Gwei`, and each `+=` after
@@ -466,24 +488,25 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
   for vi in (← liftErr (getAttestingIndices state att)) do
     -- `vi` is a data-derived attesting-validator index; read the participation flag
     -- through `sszGetIdx` so an out-of-range index rejects with `outOfBounds` rather
-    -- than masking as a default flag (the matching `[i]!` writes are then in range).
+    -- than masking as a default flag (the matching `set!` writes are then in range).
     -- [New in Gloas:EIP7732] the flags this validator held before this attestation:
     -- `epoch_participation[index] == 0b0000_0000`, a total value comparison.
-    let flags0 ← if currentTarget then sszGetIdx (sszGet stateAcc currentEpochParticipation) vi
-                 else sszGetIdx (sszGet stateAcc previousEpochParticipation) vi
+    let flags0 ← if currentTarget then sszGetIdx stateAcc.currentEpochParticipation vi
+                 else sszGetIdx stateAcc.previousEpochParticipation vi
     -- `toPlainNat`: the raising read above proved `vi` in range for this list.
     let i := vi.toPlainNat
     let hadNoParticipation := flags0 == 0
     let mut willSet := false
-    for flagIndex in [0:3] do
+    -- `h : flagIndex ∈ [0:3]` bounds the `PARTICIPATION_FLAG_WEIGHTS[flag_index]` read below.
+    for h : flagIndex in [0:3] do
       -- `flag_index in participation_flag_indices and not has_flag(...)` (`gloas/minimal.py`,
       -- `process_attestation`): the `and` short-circuits, so the flag read forms only for a
       -- flag the attestation earns. The `in` compares a plain enumerate index against the
       -- checked constants by value, a total comparison, so the membership reads the
       -- elements' plain values.
       if !flagIndices.any (·.toPlainNat == flagIndex) then continue
-      let flag ← if currentTarget then sszGetIdx (sszGet stateAcc currentEpochParticipation) vi
-                 else sszGetIdx (sszGet stateAcc previousEpochParticipation) vi
+      let flag ← if currentTarget then sszGetIdx stateAcc.currentEpochParticipation vi
+                 else sszGetIdx stateAcc.previousEpochParticipation vi
       -- `not has_flag(...)`: the mask `ParticipationFlags(2**flag_index)` raises past
       -- flag index 7, so the test binds (`SPEC_ARITHMETIC.md` §5.1).
       if !(← CLUint8.hasFlag flag flagIndex) then
@@ -491,15 +514,17 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
         -- as Python assigns the `add_flag(...)` result.
         let flag' ← CLUint8.addFlag flag flagIndex
         stateAcc := if currentTarget then
-                   sszUpdate stateAcc with currentEpochParticipation[i]! := flag'
+                   { stateAcc with currentEpochParticipation := stateAcc.currentEpochParticipation.set! i flag' }
                  else
-                   sszUpdate stateAcc with previousEpochParticipation[i]! := flag'
+                   { stateAcc with previousEpochParticipation := stateAcc.previousEpochParticipation.set! i flag' }
         let base ← liftErr (getBaseReward state vi)
-        let weighted ← base * Const.participationFlagWeights[flagIndex]!
+        -- The weights list has one entry per flag, three in all, so `h` bounds the read.
+        let weighted ← base * Const.participationFlagWeights[flagIndex]'(by
+          simpa [Const.participationFlagWeights] using h.upper)
         proposerNum := ← proposerNum + weighted
         willSet := true
     if willSet && hadNoParticipation && sameSlot && payment0.withdrawal.amount > 0 then
-      let attester ← sszGetIdx (sszGet state validators) vi
+      let attester ← sszGetIdx state.validators vi
       weight := ← weight + attester.effectiveBalance
 
   -- Reward the proposer, then write back the (possibly weight-updated) payment, which the
@@ -511,7 +536,7 @@ forkdef processAttestation (att : Attestation) (parentSlot : Slot) : StateTransi
   let proposerDenom ← (Const.weightDenominator - Const.proposerWeight) * Const.weightDenominator / Const.proposerWeight
   let proposerReward ← proposerNum / proposerDenom
   stateAcc ← increaseBalance stateAcc (getBeaconProposerIndex stateAcc) proposerReward
-  stateAcc := sszUpdate stateAcc with builderPendingPayments[paymentIdx]! := { payment0 with weight := weight }
+  stateAcc := { stateAcc with builderPendingPayments := stateAcc.builderPendingPayments.set! paymentIdx { payment0 with weight := weight } }
   set stateAcc
 where
   /-- Walk the committee bits: each referenced committee index is in range and
@@ -560,15 +585,19 @@ The two branch asserts, `epoch + 1 == state_epoch` on the past-epoch side and
 `epoch <= state_epoch + MIN_SEED_LOOKAHEAD` on the other, are what bound the index:
 the else branch's `epoch - state_epoch` is at most `MIN_SEED_LOOKAHEAD`, so the scaled offset
 is at most `MIN_SEED_LOOKAHEAD + 1` epochs, and the read lands inside the
-`(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` window by construction. That is why the total `vget` is sound once the asserts are in place, and why the
+`(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` window by construction. That is why the read is
+sound once the asserts are in place, and why the
 spec's own `IndexError` on this subscript is unreachable rather than unmodeled. Throwing, so
-`get_indexed_payload_attestation` and the fork-choice handler bind it. -/
+`get_indexed_payload_attestation` and the fork-choice handler bind it. `Proofs/Gloas/GetPtc.lean`
+proves the same offset bound from the guarded call sites' slot relations
+(`getPtcElseOffset_lt_next_slot`, `getPtcElseOffset_lt_same_slot`), with no appeal to the
+assert. -/
 forkdef getPtc (state : State) (slot : Slot) :
     StateTransition (Vector ValidatorIndex Const.ptcSize) := do
   let epoch := computeEpochAtSlot slot
   assert (epoch ≥ Const.gloasForkEpoch)
   let stateEpoch := currentEpochOf state
-  if epoch < stateEpoch then
+  if hBranch : epoch < stateEpoch then
     -- `epoch + 1 == state_epoch`: the checked `Epoch` add, bound before its assert
     -- (`SPEC_ARITHMETIC.md` §4.3).
     let nextEpoch ← epoch + 1
@@ -577,23 +606,63 @@ forkdef getPtc (state : State) (slot : Slot) :
     -- proved-total `vmodGet` route, whose bound is the mod itself (§4.5). The window
     -- length is the preset product, so the call passes the `d ≤ n` bound: `1 ≤
     -- MIN_SEED_LOOKAHEAD + 2`.
-    pure (vmodGet (sszGet state ptcWindow) slot.val Const.slotsPerEpoch
+    pure (vmodGet state.ptcWindow slot.val Const.slotsPerEpoch
       (hle := Nat.le_mul_of_pos_left Const.slotsPerEpoch
         (Nat.succ_pos (Const.minSeedLookahead.toPlainNat + 1))))
   else
-    -- `epoch <= state_epoch + MIN_SEED_LOOKAHEAD`: the checked `Epoch` add.
-    let lookaheadBound ← stateEpoch + Const.minSeedLookahead
-    assert (epoch ≤ lookaheadBound)
-    -- `Uint64(epoch - state_epoch + 1) * SLOTS_PER_EPOCH + slot % SLOTS_PER_EPOCH`: each
-    -- step binds. The `Uint64(...)` cast strips the epoch unit, so the product keeps the
-    -- `Slot` unit and the index sum is the checked `Slot` add (§3.4). The `slot %
-    -- SLOTS_PER_EPOCH` remainder takes the proved-total divisor view (§4.2).
+    -- `epoch <= state_epoch + MIN_SEED_LOOKAHEAD`: the checked `Epoch` add, bound where
+    -- the pyspec forms it (`SPEC_ARITHMETIC.md` §4.3).
+    let _lookaheadBound ← stateEpoch + Const.minSeedLookahead
+    -- `assert epoch <= state_epoch + MIN_SEED_LOOKAHEAD`: `assertH` is that assert, and it
+    -- also returns the bound the offset read below consumes. The condition reads on the
+    -- plain values the chain computes on (the `computeCommittee` form): past the checked
+    -- add, the checked and plain conditions agree, so the reject class, descriptor
+    -- position, and reject set stay the pyspec's. The condition sits on one source line,
+    -- so the reprinted descriptor carries it whole.
+    let hLookahead ← assertH (epoch.toPlainNat ≤ stateEpoch.toPlainNat + Const.minSeedLookahead.toPlainNat)
+    -- `Uint64(epoch - state_epoch + 1) * SLOTS_PER_EPOCH + slot % SLOTS_PER_EPOCH`: the
+    -- offset, as the pyspec's checked `uint64` chain with every step bound in spec order —
+    -- the `Uint64(...)` cast strips the epoch unit, so the product keeps the `Slot` unit
+    -- and the index sum is the checked `Slot` add (§3.4); the `slot % SLOTS_PER_EPOCH`
+    -- remainder takes the proved-total divisor view (§4.2), so it reads back below
+    -- `SLOTS_PER_EPOCH`. The binds are the raise set: at a preset whose
+    -- `MIN_SEED_LOOKAHEAD` or epoch difference overflows a step, the chain raises exactly
+    -- where the pyspec raises, instead of reading at an offset the pyspec never formed.
+    -- Past the chain, the read consumes the plain offset it computes
+    -- (`sub_value` / `add_value` / `mul_value`): the branch guard puts `state_epoch`
+    -- below `epoch` and the assert above caps the difference at `MIN_SEED_LOOKAHEAD`, so
+    -- the offset lands inside the `(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` window by
+    -- construction — the spec's own `IndexError` on this subscript is unreachable rather
+    -- than unmodeled.
     let diff ← epoch - stateEpoch
     let offset ← diff + 1
-    let scaled ← offset * Const.slotsPerEpochC
+    let _scaled ← offset * Const.slotsPerEpochC
     let slotIdx := slot % Const.slotsPerEpochDiv
-    let idx ← scaled + slotIdx
-    pure (vget (sszGet state ptcWindow) idx.toPlainNat)
+    let _idx ← _scaled + slotIdx
+    have hMod : (slot % Const.slotsPerEpochDiv).toPlainNat < Const.slotsPerEpoch := by
+      rw [show (slot % Const.slotsPerEpochDiv) =
+        CLUint64.modPos slot Const.slotsPerEpochDiv from rfl,
+        CLUint64.modPos_toPlainNat,
+        show Const.slotsPerEpochDiv.n = Const.slotsPerEpoch from rfl]
+      exact Nat.mod_lt _ Const.slotsPerEpochPos
+    have hEpochGe : stateEpoch.toPlainNat ≤ epoch.toPlainNat := by
+      have h : ¬ ((epoch : CLUint64).val < (stateEpoch : CLUint64).val) := hBranch
+      rw [UInt64.not_lt, UInt64.le_iff_toNat_le] at h
+      exact h
+    have hIn : (epoch.toPlainNat - stateEpoch.toPlainNat + 1) * Const.slotsPerEpoch +
+        (slot % Const.slotsPerEpochDiv).toPlainNat <
+        (Const.minSeedLookahead.toPlainNat + 2) * Const.slotsPerEpoch := by
+      have hPos := Const.slotsPerEpochPos
+      have hLook := hLookahead.down
+      have hStep : (epoch.toPlainNat - stateEpoch.toPlainNat + 1) * Const.slotsPerEpoch ≤
+          (Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch :=
+        Nat.mul_le_mul (by omega) (Nat.le_refl Const.slotsPerEpoch)
+      have hTail : (Const.minSeedLookahead.toPlainNat + 2) * Const.slotsPerEpoch =
+          (Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch + Const.slotsPerEpoch :=
+        Nat.succ_mul _ _
+      omega
+    pure (state.ptcWindow[(epoch.toPlainNat - stateEpoch.toPlainNat + 1) * Const.slotsPerEpoch +
+      (slot % Const.slotsPerEpochDiv).toPlainNat]'hIn)
 
 /-- `get_indexed_payload_attestation`: resolve the PTC bits to the (sorted) attesting
 validator set. The `aggregation_bits` index into the `PTC_SIZE`-length PTC. Throwing,
@@ -601,8 +670,13 @@ because `get_ptc` is. -/
 forkdef getIndexedPayloadAttestation (state : State) (pa : PayloadAttestation) :
     StateTransition IndexedPayloadAttestation := do
   let ptc ← getPtc state pa.data.slot
-  let attesting := (Array.range Const.ptcSize).foldl
-    (fun acc i => if bitGet pa.aggregationBits i then acc.push (vget ptc i) else acc) (#[] : Array ValidatorIndex)
+  -- The `PTC_SIZE` positions: `Array.attach` keeps the pyspec's `range(PTC_SIZE)` walk,
+  -- and each position carries its own range proof, so the PTC read is in bounds. The
+  -- unwrap projects the plain position back, so the attesting set is the same values in
+  -- the same order.
+  let attesting := (Array.range Const.ptcSize).attach.foldl
+    (fun acc i => if bitGet pa.aggregationBits i.1 then
+      acc.push (ptc[i.1]'(Array.mem_range.mp i.2)) else acc) (#[] : Array ValidatorIndex)
   pure { attestingIndices := ← sszOfArrayM "attestingIndices" (attesting.qsort (· < ·)),
          data := pa.data, signature := pa.signature }
 
@@ -611,21 +685,35 @@ forkdef getIndexedPayloadAttestation (state : State) (pa : PayloadAttestation) :
 aggregate signature over the `PayloadAttestationData`. -/
 forkdef isValidIndexedPayloadAttestation (state : State) (a : IndexedPayloadAttestation) : Bool :=
   let idx := a.attestingIndices.toArray
-  let nonStrictSorted := (Array.range (idx.size - 1)).all (fun i => idx[i]?.getD default ≤ idx[i+1]?.getD default)
+  -- The adjacent nondecreasing check over `range(len(idx) - 1)`: `Array.attach` keeps the
+  -- pyspec's walk, and the range membership bounds both reads of each pair (the PTC can
+  -- repeat a validator, so the order is non-strict).
+  let nonStrictSorted := (Array.range (idx.size - 1)).attach.all
+    (fun i => idx[i.1]'(by
+      have h := Array.mem_range.mp i.2
+      omega) ≤
+      idx[i.1 + 1]'(by
+        have h := Array.mem_range.mp i.2
+        omega))
   if idx.size == 0 || !nonStrictSorted then false
   else
-    let validators := sszGet state validators
+    let validators := state.validators
     -- The pyspec's pubkey read `state.validators[i]` raises `IndexError` past the registry.
     -- The range test returns `false` there, and the caller's `assert` raises the assert
     -- class; the runner catches both. The reads after the test are in range by it
-    -- (`SPEC_ARITHMETIC.md` §6, a test before the operation). The characterization
-    -- theorem reads this form directly.
-    if !idx.all (·.toPlainNat < validators.size) then false
-    else
-      let pubkeys := idx.map (fun i => (validators[i.toPlainNat]!).pubkey)
+    -- (`SPEC_ARITHMETIC.md` §6, a test before the operation): the named test binds the
+    -- range fact, and the attach-map bridge
+    -- (`Proofs/Gloas/IsValidIndexedPayloadAttestation.lean`) carries it to the reads.
+    if hAll : idx.all (·.toPlainNat < validators.size) then
+      have hRange : ∀ i ∈ idx, i.toPlainNat < validators.size :=
+        fun i hi => by
+          simpa using Array.all_eq_true'.mp hAll i hi
+      let pubkeys := idx.attach.map
+        (fun i => (validators[i.1.toPlainNat]'(hRange i.1 i.2)).pubkey)
       blsFastAggregateVerify pubkeys
         (computeSigningRoot a.data (getDomain state Const.domainPtcAttester (computeEpochAtSlot a.data.slot)))
         a.signature
+    else false
 
 /-- `process_payload_attestation` (NEW, EIP-7732): the attestation is for the parent
 block and the previous slot, with a valid indexed signature. Pure validation, no
@@ -633,13 +721,13 @@ state change on success. -/
 forkdef processPayloadAttestation (pa : PayloadAttestation) : StateTransition Unit := do
   let state ← get
   let data := pa.data
-  assert (data.beaconBlockRoot == (sszGet state latestBlockHeader).parentRoot)
+  assert (data.beaconBlockRoot == state.latestBlockHeader.parentRoot)
   -- pyspec's `data.slot + 1` is a checked `uint64` add, bound here before its assert. At
   -- `data.slot = UINT64_MAX` it raises the `.arithmetic` range fault, as Python raises
   -- `SSZValueError`, a `ValueError` that `expect_assertion_error` does not catch, so the
   -- reject classifies as `uncaughtFault`.
   let attestedSlot ← data.slot + 1
-  assert (attestedSlot == sszGet state slot)
+  assert (attestedSlot == state.slot)
   -- The bind stays after the slot assert: that assert is what bounds `get_ptc`'s index, and the
   -- spec's order is `beacon_block_root`, then `data.slot + 1 == state.slot`, then the indexed
   -- signature check.
@@ -663,7 +751,7 @@ add, and the cover subtraction are the checked `Gwei` chain, each bound where th
 pyspec forms it. -/
 forkdef canBuilderCoverBid (state : State) (builderIndex : BuilderIndex) (bidAmount : Gwei) :
     Except StateTransitionError Bool := do
-  let builder ← liftErr (getAt (sszGet state builders) builderIndex)
+  let builder ← liftErr (getAt state.builders builderIndex)
   let builderBalance := builder.balance
   let pending ← getPendingBalanceToWithdrawForBuilder state builderIndex
   let minBalance ← Const.minDepositAmountG + pending
@@ -678,7 +766,7 @@ signed by the builder's key under `DOMAIN_BEACON_BUILDER` at the current epoch.
 index raises `IndexError` through `getAt`. -/
 forkdef verifyExecutionPayloadBidSignature (state : State) (signedBid : SignedExecutionPayloadBid) :
     Except StateTransitionError Bool := do
-  let builder ← liftErr (getAt (sszGet state builders) signedBid.message.builderIndex)
+  let builder ← liftErr (getAt state.builders signedBid.message.builderIndex)
   pure (blsVerifySigned builder.pubkey signedBid.message
     (getDomain state Const.domainBeaconBuilder (currentEpochOf state)) signedBid.signature)
 
@@ -697,11 +785,11 @@ forkdef verifyExecutionPayloadEnvelopeSignature (state : State)
   let builderIndex := signedEnvelope.message.builderIndex
   let pubkey ←
     if builderIndex == Const.builderIndexSelfBuild then do
-      let validatorIndex := (sszGet state latestBlockHeader).proposerIndex
-      let v ← sszGetIdx (sszGet state validators) validatorIndex
+      let validatorIndex := state.latestBlockHeader.proposerIndex
+      let v ← sszGetIdx state.validators validatorIndex
       pure v.pubkey
     else do
-      let b ← sszGetIdx (sszGet state builders) builderIndex
+      let b ← sszGetIdx state.builders builderIndex
       pure b.pubkey
   let signingRoot := computeSigningRoot signedEnvelope.message
     (getDomain state Const.domainBeaconBuilder (currentEpochOf state))
@@ -712,15 +800,19 @@ and clear the payment slot. No quorum check at this layer (that lives in the epo
 substep `process_builder_pending_payments`). -/
 forkdef settleBuilderPayment (paymentIndex : Nat) : StateTransition Unit := do
   let state ← get
-  assert (paymentIndex < 2 * Const.slotsPerEpoch)
-  let payment := vget (sszGet state builderPendingPayments) paymentIndex
+  -- `assert (paymentIndex < 2 * Const.slotsPerEpoch)`: `assertH` is that assert, and it
+  -- also returns the proof (`h.down`) the ring read below consumes, so the read carries
+  -- its bound while the reject class, descriptor, and position stay the pyspec's
+  -- (epic rule 4.1).
+  let h ← assertH (paymentIndex < 2 * Const.slotsPerEpoch)
+  let payment := state.builderPendingPayments[paymentIndex]'h.down
 
   if payment.withdrawal.amount > 0 then
     appendState builderPendingWithdrawals payment.withdrawal
 
   let empty : BuilderPendingPayment := default
   modifyState fun state =>
-    sszUpdate state with builderPendingPayments[paymentIndex]! := empty
+    { state with builderPendingPayments := state.builderPendingPayments.set! paymentIndex empty }
 
 /-- `process_execution_payload_bid` (EIP-7732, `gloas/beacon-chain.md:2162-2215`): validate the
 signed bid (self-build sentinel, or an active, payload-builder-versioned, funded,
@@ -744,21 +836,21 @@ forkdef processExecutionPayloadBid (signedBid : SignedExecutionPayloadBid) : Sta
     -- Each gate reads `state.builders[builder_index]`, a bare list index that raises
     -- `IndexError` out of range; the first read, inside `is_active_builder`, raises first.
     assert (← liftErr (isActiveBuilder state builderIndex))
-    let builder ← sszGetIdx (sszGet state builders) builderIndex
+    let builder ← sszGetIdx state.builders builderIndex
     assert (builder.version == Const.payloadBuilderVersion)
     assert (← liftErr (canBuilderCoverBid state builderIndex amount))
     assert (← liftErr (verifyExecutionPayloadBidSignature state signedBid))
 
   -- The plain `len(...)` against the plain blob limit: a comparison, which never raises.
   assert (len bid.blobKzgCommitments ≤ (getBlobParameters (currentEpochOf state)).maxBlobsPerBlock)
-  assert (bid.slot == sszGet state slot)
-  assert ((sszGet state slot) > Const.genesisSlot)
-  assert (bid.parentBlockHash == sszGet state latestBlockHash)
+  assert (bid.slot == state.slot)
+  assert (state.slot > Const.genesisSlot)
+  assert (bid.parentBlockHash == state.latestBlockHash)
   -- [New at v1.7.0-beta.4] the bid's block hash must differ from its parent's.
   assert (bid.blockHash != bid.parentBlockHash)
   -- `get_block_root_at_slot(state, state.slot - 1)`: the checked subtraction binds at the
   -- argument position Python evaluates it.
-  let prevSlot ← (sszGet state slot) - 1
+  let prevSlot ← state.slot - 1
   let parentBlockRoot ← getBlockRootAtSlot state prevSlot
   assert (bid.parentBlockRoot == parentBlockRoot)
   let randaoMix ← getRandaoMix (currentEpochOf state)
@@ -770,9 +862,9 @@ forkdef processExecutionPayloadBid (signedBid : SignedExecutionPayloadBid) : Sta
         withdrawal := { feeRecipient := bid.feeRecipient, amount := amount, builderIndex := builderIndex },
         proposerIndex := getBeaconProposerIndex state }
     modifyState fun state =>
-      sszUpdate state with builderPendingPayments[builderPaymentIndex bid.slot true]! := pending
+      { state with builderPendingPayments := state.builderPendingPayments.set! (builderPaymentIndex bid.slot true) pending }
 
-  modifyState fun state => sszUpdate state with latestExecutionPayloadBid := bid
+  modifyState fun state => { state with latestExecutionPayloadBid := bid }
 
 /-- `apply_parent_execution_payload` (`gloas/beacon-chain.md:1784-1830`): settle the parent's
 builder payment (or queue its value directly once the payment entry is evicted), then process
@@ -785,8 +877,8 @@ the requests, so a builder exit request in the same payload is rejected while th
 still pending. -/
 forkdef applyParentExecutionPayload (requests : ExecutionRequests) : StateTransition Unit := do
   let state ← get
-  let parentBid := sszGet state latestExecutionPayloadBid
-  let parentSlot := (sszGet state latestBlockHeader).slot
+  let parentBid := state.latestExecutionPayloadBid
+  let parentSlot := state.latestBlockHeader.slot
   let parentEpoch := computeEpochAtSlot parentSlot
 
   assert (requests.withdrawals.size ≤ Const.maxWithdrawalRequestsPerPayload)
@@ -813,10 +905,10 @@ forkdef applyParentExecutionPayload (requests : ExecutionRequests) : StateTransi
   -- The availability bit sits at `parent_slot % SLOTS_PER_HISTORICAL_ROOT`: the checked
   -- slot reduces by the proved-total divisor view and narrows to the structural bit index
   -- (`SPEC_ARITHMETIC.md` §4.2, §4.5).
-  modifyState fun state => sszUpdate state with executionPayloadAvailability :=
-    bitSet (sszGet state executionPayloadAvailability)
-      (parentSlot % Const.slotsPerHistoricalRootDiv).toPlainNat true
-  modifyState fun state => sszUpdate state with latestBlockHash := parentBid.blockHash
+  modifyState fun state => { state with executionPayloadAvailability :=
+    (bitSet state.executionPayloadAvailability
+      (parentSlot % Const.slotsPerHistoricalRootDiv).toPlainNat true) }
+  modifyState fun state => { state with latestBlockHash := parentBid.blockHash }
 
 /-- `process_parent_execution_payload` (NEW, EIP-7732): if the bid's parent hash does
 not match the cached bid, the parent was empty (no requests expected); otherwise the
@@ -824,7 +916,7 @@ parent was full, so verify the requests commitment and apply them. -/
 forkdef processParentExecutionPayload (block : BeaconBlock) : StateTransition Unit := do
   let state ← get
   let bid := block.body.signedExecutionPayloadBid.message
-  let parentBid := sszGet state latestExecutionPayloadBid
+  let parentBid := state.latestExecutionPayloadBid
   let requests := block.body.parentExecutionRequests
   if bid.parentBlockHash != parentBid.blockHash then
     assert (htr requests == htr (default : ExecutionRequests))
