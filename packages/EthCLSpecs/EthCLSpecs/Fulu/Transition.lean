@@ -170,15 +170,16 @@ forkdef processSyncAggregate (agg : SyncAggregate) : StateTransition Unit := do
 
   -- Verify the aggregate over the previous slot's block root from the bit-selected keys.
   -- `get_committee_indices`: `trueIndices` walks `[0:n]`, so each reported position is
-  -- below the bitvector's length (`lt_of_mem_trueIndices`), and `syncCommitteeBits` and
-  -- `pubkeys` share `Const.syncCommitteeSize`'s length. `Array.attach` keeps the
-  -- bit-set walk and carries each position's bound to its read; the unwrap projects the
-  -- plain position, so the key list is the same values in the same order.
+  -- below the bitvector's length (`Bitvector.lt_of_mem_trueIndices`), and
+  -- `syncCommitteeBits` and `pubkeys` share `Const.syncCommitteeSize`'s length.
+  -- `Array.attach` keeps the bit-set walk and carries each position's bound to its read;
+  -- the unwrap projects the plain position, so the key list is the same values in the
+  -- same order.
   let syncCommittee := state.currentSyncCommittee
   let bits := agg.syncCommitteeBits
   let participantKeys : Array BLSPubkey :=
     (Bitvector.trueIndices bits).attach.map (fun i =>
-      syncCommittee.pubkeys[i.1]'(EthCLLib.Spec.lt_of_mem_trueIndices bits i.2))
+      syncCommittee.pubkeys[i.1]'(EthCLLib.Spec.Bitvector.lt_of_mem_trueIndices bits i.2))
   let previousSlot := state.slot.saturatingSub 1
   let previousBlockRoot ← getBlockRootAtSlot state previousSlot
   let signingRoot := computeSigningRoot previousBlockRoot

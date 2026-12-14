@@ -287,65 +287,63 @@ def Bitvector.trueIndices {n : Nat} (bv : Bitvector n) : Array Nat := Id.run do
     if bitGet bv i then out := out.push i
   return out
 
+/-- The loop body of `Bitvector.trueIndices`: push position `j` when bit `j` is set, and
+continue in both cases. The `for` in `trueIndices` elaborates to a `forIn` over this body.
+The proofs below name it once and reach it by unfolding, so the body is stated in one
+place. -/
+private def trueIndicesStep {n : Nat} (bv : Bitvector n) (j : Nat) (s : Array Nat) :
+    Id (ForInStep (Array Nat)) :=
+  if bitGet bv j then pure (.yield (s.push j)) else pure (.yield s)
+
+/-- `trueIndices` as a `forIn` over the list `List.range' 0 n`. This proof is the one place
+that names the toolchain's range-to-list `forIn` lemma (in `Std.Legacy.Range`), so a rename
+on a toolchain bump touches this proof only. The closing `rfl` holds because the
+`for` body that `do` elaborates is `trueIndicesStep bv` up to unfolding (`defeq`). -/
+private theorem trueIndices_eq_forIn {n : Nat} (bv : Bitvector n) :
+    Bitvector.trueIndices bv = Id.run (forIn (List.range' 0 n) #[] (trueIndicesStep bv)) := by
+  unfold Bitvector.trueIndices
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range', Std.Legacy.Range.size, Nat.sub_zero,
+    Nat.add_sub_cancel, Nat.div_one]
+  rfl
+
+/-- One iteration of the `trueIndices` fold: the head position goes onto the accumulator
+when its bit is set, and the walk continues over the tail. -/
+private theorem forIn_trueIndicesStep_cons {n : Nat} (bv : Bitvector n) (a : Nat)
+    (l : List Nat) (acc : Array Nat) :
+    forIn (m := Id) (a :: l) acc (trueIndicesStep bv)
+      = forIn l (if bitGet bv a then acc.push a else acc) (trueIndicesStep bv) := by
+  simp only [List.forIn_cons, trueIndicesStep]
+  split <;> rfl
+
+/-- The fold invariant: when every position in the list and in the accumulator is below
+`n`, every position in the result is below `n`. Induction on the list, with the
+accumulator generalized because each iteration can extend it. -/
+private theorem lt_of_mem_forIn_trueIndicesStep {n : Nat} (bv : Bitvector n) (l : List Nat)
+    (acc : Array Nat) (hl : ∀ j ∈ l, j < n) (hacc : ∀ j ∈ acc, j < n) :
+    ∀ j ∈ Id.run (forIn l acc (trueIndicesStep bv)), j < n := by
+  induction l generalizing acc with
+  | nil => exact hacc
+  | cons a l ih =>
+    rw [forIn_trueIndicesStep_cons]
+    refine ih _ (fun j hj => hl j (List.mem_cons_of_mem a hj)) ?_
+    split
+    · intro j hj
+      rcases Array.mem_push.mp hj with hj | rfl
+      · exact hacc j hj
+      · exact hl j List.mem_cons_self
+    · exact hacc
+
 /-- Every position a `Bitvector n`'s `trueIndices` reports is below the bitvector's
 length: the walk pushes only positions from its `[0:n]` iteration, so the sync-aggregate
-participant select reads the committee pubkeys proof-carrying at each reported position. -/
-theorem lt_of_mem_trueIndices {n : Nat} (bv : Bitvector n) {i : Nat}
+participant select reads the committee pubkeys proof-carrying at each reported position.
+The `Bitvector.` prefix pairs the name with `Bitvector.trueIndices`. Dot notation
+(`bv.lt_of_mem_trueIndices`) does not resolve, because Lean looks the field up under the
+type's own namespace `SizzLean.Repr.Bitvector`, and EthCLLib declares nothing there. -/
+theorem Bitvector.lt_of_mem_trueIndices {n : Nat} (bv : Bitvector n) {i : Nat}
     (h : i ∈ Bitvector.trueIndices bv) : i < n := by
-  have key : ∀ l : List Nat, ∀ acc out : Array Nat,
-      (∀ j ∈ l, j < n) → (∀ j ∈ acc, j < n) →
-      (forIn (m := Id) l acc (fun (j : Nat) (s : Array Nat) =>
-        if bitGet bv j = true then pure (ForInStep.yield (s.push j))
-        else pure (ForInStep.yield s))) = pure out →
-      ∀ j ∈ out, j < n := by
-    intro l
-    induction l with
-    | nil =>
-      intro acc out _ hacc hfor
-      have hao : acc = out := hfor
-      subst hao
-      exact hacc
-    | cons a l ih =>
-      intro acc out hL hacc hfor
-      simp only [List.forIn_cons] at hfor
-      by_cases hba : bitGet bv a = true
-      · simp only [hba, ↓reduceIte] at hfor
-        have hfor' : forIn (m := Id) l (acc.push a)
-            (fun (j : Nat) (s : Array Nat) =>
-              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
-              else pure (ForInStep.yield s)) = pure out := hfor
-        refine ih (acc.push a) out ?_ ?_ hfor'
-        · intro j hj
-          exact hL j (by simp [hj])
-        · intro j hj
-          rcases Array.mem_push.mp hj with hmem | rfl
-          · exact hacc _ hmem
-          · exact hL j (by simp)
-      · have hbf : bitGet bv a = false := by
-          cases hb : bitGet bv a with
-          | false => rfl
-          | true => exact absurd hb hba
-        simp only [hbf] at hfor
-        have hfor' : forIn (m := Id) l acc
-            (fun (j : Nat) (s : Array Nat) =>
-              if bitGet bv j = true then pure (ForInStep.yield (s.push j))
-              else pure (ForInStep.yield s)) = pure out := hfor
-        exact ih acc out (fun j hj => hL j (by simp [hj])) hacc hfor'
-  unfold Bitvector.trueIndices at h
-  simp only [Std.Legacy.Range.forIn_eq_forIn_range'] at h
-  obtain ⟨out₀, hT⟩ : ∃ out₀ : Array Nat,
-      (forIn (m := Id) (List.range' 0 [:n].size) (#[] : Array Nat)
-        (fun (i : Nat) (s : Array Nat) =>
-          if bitGet bv i = true then pure (ForInStep.yield (s.push i))
-          else pure (ForInStep.yield s)) : Array Nat) = out₀ :=
-    ⟨_, rfl⟩
-  rw [hT] at h
-  have hmem : ∀ j ∈ List.range' 0 [:n].size, j < n := by
-    intro j hj
-    have hsz : [:n].size = n := by simp [Std.Legacy.Range.size]
-    rw [hsz] at hj
-    obtain ⟨k, hk, hjk⟩ := List.mem_range'.mp hj
-    omega
-  exact key (List.range' 0 [:n].size) (#[] : Array Nat) out₀ hmem (by simp) hT i h
+  rw [trueIndices_eq_forIn] at h
+  refine lt_of_mem_forIn_trueIndicesStep bv _ #[] (fun j hj => ?_) (by simp) i h
+  obtain ⟨k, hk, rfl⟩ := List.mem_range'.mp hj
+  omega
 
 end EthCLLib.Spec
