@@ -6,8 +6,9 @@ the shape it will take, so a later pass can pick it up whole rather than redisco
 ## Provable indexing: what is left
 
 The indexed reads over the three fork bodies and the framework's extracted helpers
-are proof-carrying. A read whose index is in range by construction carries its bound
-in the term, so no proof over the spec unfolds a read through an `Inhabited` default.
+are proof-carrying, except the reads listed under "What stays total, by design" and
+`bytesToVec`. A read whose index is in range by construction carries its bound in the
+term. A proof over such a read does not unfold it through an `Inhabited` default.
 Two items are left. `bytesToVec` waits on two seam size facts. The write-side port
 still has the element writes to convert.
 
