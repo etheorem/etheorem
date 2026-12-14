@@ -34,8 +34,10 @@ state_section
 /-- A strictly-increasing index array (so the indices are sorted and unique). -/
 forkdef strictlySorted (a : Array ValidatorIndex) : Bool := Id.run do
   let mut ok := true
-  for i in [0:a.size] do
-    if i + 1 < a.size && !(a[i]! < a[i+1]!) then ok := false
+  -- `h : i ∈ [0:a.size]` bounds `a[i]`; the pair test `hNext` bounds `a[i+1]`.
+  for h : i in [0:a.size] do
+    if hNext : i + 1 < a.size then
+      if !(a[i] < a[i+1]) then ok := false
   return ok
 
 /-- `is_slashable_attestation_data`: a double vote (same target epoch, different
@@ -51,7 +53,7 @@ pure `Bool`, so it returns `false` there, and the caller's `assert` raises the a
 The runner catches both classes, so the vector outcome agrees. The pubkey reads go through
 `getAt`, so the range test is the size-aware index interface's own. -/
 forkdef isValidIndexedAttestation (state : State) (a : IndexedAttestation) : Bool :=
-  let validators := sszGet state validators
+  let validators := state.validators
   let idx := a.attestingIndices.toArray
   if idx.size == 0 || !strictlySorted idx then false
   else match idx.mapM (fun i => getAt validators i) with
@@ -75,7 +77,7 @@ forkdef processProposerSlashing (ps : ProposerSlashing) : StateTransition Unit :
 
   -- `proposer = state.validators[header_1.proposer_index]` (`fulu/minimal.py:2012`): a
   -- raising list read, so an out-of-range proposer rejects with `IndexError`'s class.
-  let proposer ← sszGetIdx (sszGet state validators) h1.proposerIndex
+  let proposer ← sszGetIdx state.validators h1.proposerIndex
   assert (isSlashableValidator proposer (currentEpochOf state))
   assert (blsVerifySigned proposer.pubkey h1
     (getDomain state Const.domainBeaconProposer (computeEpochAtSlot h1.slot)) ps.signedHeader1.signature)
@@ -98,7 +100,7 @@ forkdef processAttesterSlashing (asl : AttesterSlashing) : StateTransition Unit 
   for idx in indices do
     let state ← get
     -- `state.validators[index]`: a raising list read.
-    let validator ← sszGetIdx (sszGet state validators) idx
+    let validator ← sszGetIdx state.validators idx
     if isSlashableValidator validator (currentEpochOf state) then
       slashValidator idx
       slashedAny := true
@@ -123,8 +125,8 @@ the reads bind first and the source check comes last, and a mismatched source ca
 that fault into the caught assert (`SPEC_ARITHMETIC.md` §1). -/
 forkdef getAttestationParticipationFlagIndices (state : State) (data : AttestationData)
     (inclusionDelay : Slot) : StateTransition (Option (Array CLUint64)) := do
-  let justified := if data.target.epoch == currentEpochOf state then sszGet state currentJustifiedCheckpoint
-                   else sszGet state previousJustifiedCheckpoint
+  let justified := if data.target.epoch == currentEpochOf state then state.currentJustifiedCheckpoint
+                   else state.previousJustifiedCheckpoint
   let isMatchingSource := data.source.epoch == justified.epoch && data.source.root == justified.root
   let targetRoot ← getBlockRoot state data.target.epoch
   let isMatchingTarget := data.target.root == targetRoot
@@ -145,16 +147,16 @@ mixed fallible helper uses the common typed error channel): the block-supplied
 rejects `IndexError`-shaped rather than masking to `false`, and each `getBeaconCommittee`
 carries the seed walk's checked `Epoch` chain and the shuffled-index assert. That assert fires
 on a committee index at or past the slot's committee count, which `process_attestation` rules
-out first and the fork-choice `on_attestation` path does not. The `committee[i]` read stays
-total, `i` is bounded by the committee it just built. -/
+out first and the fork-choice `on_attestation` path does not. The `committee[i]` read carries
+its bound: the loop runs over the committee it just built. -/
 forkdef getAttestingIndices (state : State) (att : Attestation) :
     Except StateTransitionError (Array ValidatorIndex) := do
   let mut out : Array ValidatorIndex := #[]
   let mut offset := 0
   for ci in ← getCommitteeIndices att.committeeBits do
     let committee ← getBeaconCommittee state att.data.slot ci
-    for i in [0:committee.size] do
-      if (← bitlistGetIdx att.aggregationBits (offset + i)) then out := out.push committee[i]!
+    for h : i in [0:committee.size] do
+      if (← bitlistGetIdx att.aggregationBits (offset + i)) then out := out.push committee[i]
     offset := offset + committee.size
   return out
 
@@ -173,7 +175,7 @@ forkdef processAttestation (att : Attestation) : StateTransition Unit := do
   -- `ValueError`, which `process_attestation` does not catch, so the driver scores it
   -- `uncaughtFault`. Sequenced after the two epoch asserts above, matching Python's order.
   let inclusionSlot ← data.slot + Const.minAttestationInclusionDelay
-  assert (inclusionSlot ≤ sszGet state slot)
+  assert (inclusionSlot ≤ state.slot)
   assert (data.index == 0)
 
   -- Every committee index is valid and contributes at least one attester; the
@@ -185,7 +187,7 @@ forkdef processAttestation (att : Attestation) : StateTransition Unit := do
   -- Resolve the participation flags, then validate the aggregate signature. The
   -- inclusion delay is the pyspec's checked `state.slot - data.slot`, bound at the
   -- argument position Python evaluates it.
-  let inclusionDelay ← (sszGet state slot) - data.slot
+  let inclusionDelay ← state.slot - data.slot
   let flagIndices ← match ← getAttestationParticipationFlagIndices state data inclusionDelay with
     | some f => pure f
     | none   => throw (StateTransitionError.assert "is_matching_source")
@@ -203,7 +205,8 @@ forkdef processAttestation (att : Attestation) : StateTransition Unit := do
   -- that is the checked `Gwei` add (`SPEC_ARITHMETIC.md` §3.2, the `sum` row).
   let mut proposerNum : Gwei := 0
   for vi in ← liftErr (getAttestingIndices state att) do
-    for flagIndex in [0:3] do
+    -- `h : flagIndex ∈ [0:3]` bounds the `PARTICIPATION_FLAG_WEIGHTS[flag_index]` read below.
+    for h : flagIndex in [0:3] do
       -- `flag_index in participation_flag_indices and not has_flag(epoch_participation[index],
       -- flag_index)` (`fulu/minimal.py:2081-2084`): the `and` short-circuits, so the flag read
       -- forms only for a flag the attestation earns. The `in` compares a plain enumerate
@@ -214,8 +217,8 @@ forkdef processAttestation (att : Attestation) : StateTransition Unit := do
       -- `sszGetIdx` so an out-of-range index rejects with `outOfBounds` rather than
       -- masking as a default flag.
       if !flagIndices.any (·.toPlainNat == flagIndex) then continue
-      let flag ← if currentTarget then sszGetIdx (sszGet stateAcc currentEpochParticipation) vi
-                 else sszGetIdx (sszGet stateAcc previousEpochParticipation) vi
+      let flag ← if currentTarget then sszGetIdx stateAcc.currentEpochParticipation vi
+                 else sszGetIdx stateAcc.previousEpochParticipation vi
       -- `not has_flag(...)`: the mask `ParticipationFlags(2**flag_index)` raises past
       -- flag index 7, so the test binds (`SPEC_ARITHMETIC.md` §5.1).
       if !(← CLUint8.hasFlag flag flagIndex) then
@@ -225,11 +228,15 @@ forkdef processAttestation (att : Attestation) : StateTransition Unit := do
         -- as Python assigns the `add_flag(...)` result.
         let flag' ← CLUint8.addFlag flag flagIndex
         stateAcc := if currentTarget then
-                   sszUpdate stateAcc with currentEpochParticipation[i]! := flag'
+                   { stateAcc with
+                       currentEpochParticipation := stateAcc.currentEpochParticipation.set! i flag' }
                  else
-                   sszUpdate stateAcc with previousEpochParticipation[i]! := flag'
+                   { stateAcc with
+                       previousEpochParticipation := stateAcc.previousEpochParticipation.set! i flag' }
         let base ← liftErr (getBaseReward state vi)
-        let weighted ← base * Const.participationFlagWeights[flagIndex]!
+        -- The weights list has one entry per flag, three in all, so `h` bounds the read.
+        let weighted ← base * Const.participationFlagWeights[flagIndex]'(by
+          simpa [Const.participationFlagWeights] using h.upper)
         proposerNum := ← proposerNum + weighted
 
   -- Pay the proposer the accumulated weight. The denominator
@@ -283,7 +290,7 @@ forkdef processVoluntaryExit (sve : SignedVoluntaryExit) : StateTransition Unit 
   let ve := sve.message
   -- `validator = state.validators[voluntary_exit.validator_index]` (`fulu/minimal.py:2134`):
   -- a raising list read, so an out-of-range index rejects with `IndexError`'s class.
-  let validator ← sszGetIdx (sszGet state validators) ve.validatorIndex
+  let validator ← sszGetIdx state.validators ve.validatorIndex
 
   assert (isActiveValidator validator (currentEpochOf state))
   assert (hasNotInitiatedExit validator)
@@ -293,7 +300,7 @@ forkdef processVoluntaryExit (sve : SignedVoluntaryExit) : StateTransition Unit 
   let pending ← getPendingBalanceToWithdraw state ve.validatorIndex
   assert (pending == 0)
 
-  let domain := computeDomain Const.domainVoluntaryExit Const.capellaForkVersion (sszGet state genesisValidatorsRoot)
+  let domain := computeDomain Const.domainVoluntaryExit Const.capellaForkVersion state.genesisValidatorsRoot
   assert (blsVerifySigned validator.pubkey ve domain sve.signature)
 
   initiateValidatorExit ve.validatorIndex
@@ -307,19 +314,25 @@ forkdef processBlsToExecutionChange (sbc : SignedBLSToExecutionChange) : StateTr
   -- `assert address_change.validator_index < len(state.validators)`: the checked index
   -- against the plain length, a comparison that never raises. `int(x)` carries the index
   -- into the plain kind, where it meets `len`. The read after it is then in range.
-  assert (ac.validatorIndex.toCLInt < len (sszGet state validators))
-  let validator ← sszGetIdx (sszGet state validators) ac.validatorIndex
+  assert (ac.validatorIndex.toCLInt < len state.validators)
+  let validator ← sszGetIdx state.validators ac.validatorIndex
 
   assert (credPrefix validator.withdrawalCredentials == Const.blsWithdrawalPrefix)
+  -- `validator.withdrawal_credentials[1:] == hash(address_change.from_bls_pubkey)[1:]`: the
+  -- 31 bytes after the prefix. `k : Fin 31` bounds both reads: the credentials have 32 bytes,
+  -- and the digest has 32 bytes (`sha_size`).
   let h := sha ac.fromBlsPubkey
-  assert ((List.range 31).all (fun k => vget validator.withdrawalCredentials (k + 1) == h.get! (k + 1)))
-  let domain := computeDomain Const.domainBlsToExecutionChange Const.genesisForkVersion (sszGet state genesisValidatorsRoot)
+  have hSize : h.size = 32 := EthCLLib.Spec.sha_size _
+  assert ((List.finRange 31).all (fun k =>
+    validator.withdrawalCredentials[k.val + 1] == h[k.val + 1]'(by omega)))
+  let domain := computeDomain Const.domainBlsToExecutionChange Const.genesisForkVersion state.genesisValidatorsRoot
   assert (blsVerifySigned ac.fromBlsPubkey ac domain sbc.signature)
 
   let newWc : Bytes32 := Vector.ofFn (fun i : Fin 32 =>
     if i.val == 0 then Const.eth1AddressWithdrawalPrefix
-    else if i.val < 12 then 0
-    else vget ac.toExecutionAddress (i.val - 12))
+    else if hLow : i.val < 12 then 0
+    -- `12 ≤ i < 32`, so the address read `i - 12` is below 20.
+    else ac.toExecutionAddress[i.val - 12]'(by omega))
   modifyState fun state => modValidator state ac.validatorIndex (fun validator => { validator with withdrawalCredentials := newWc })
 
 /-! ## Execution requests (Electra) -/
@@ -333,7 +346,7 @@ forkdef processDepositRequest (dr : DepositRequest) : StateTransition Unit := do
   let state ← get
   appendState pendingDeposits
     { pubkey := dr.pubkey, withdrawalCredentials := dr.withdrawalCredentials, amount := dr.amount,
-      signature := dr.signature, slot := sszGet state slot }
+      signature := dr.signature, slot := state.slot }
 
 /-- `process_withdrawal_request` (EIP-7002 / EIP-7251): a full exit, or a partial
 withdrawal for a compounding validator with excess balance. -/
@@ -341,15 +354,15 @@ forkdef processWithdrawalRequest (wr : WithdrawalRequest) : StateTransition Unit
   let state ← get
   let isFullExit := wr.amount == Const.fullExitRequestAmount
   -- Gate: the partial-withdrawal queue has room (full exits bypass the queue cap).
-  if (sszGet state pendingPartialWithdrawals).size == Const.pendingPartialWithdrawalsLimit && !isFullExit then
+  if state.pendingPartialWithdrawals.size == Const.pendingPartialWithdrawalsLimit && !isFullExit then
     pure ()
   else
     match validatorIndexByPubkey? state wr.validatorPubkey with
     | none => pure ()
     | some idxN =>
       -- `index = ValidatorIndex(validator_pubkeys.index(request_pubkey))`: the checked cast.
-      let index ← CLUint64.ofNat? idxN
-      let validator ← sszGetIdx (sszGet state validators) index
+      let index ← CLUint64.ofNat? idxN.val
+      let validator ← sszGetIdx state.validators index
       let correctCred := hasExecutionWithdrawalCredential validator
       let correctSource := vecSliceEq validator.withdrawalCredentials 12 wr.sourceAddress 0 20
       -- Validity ladder: execution credential + matching source, active, not exiting,
@@ -369,7 +382,7 @@ forkdef processWithdrawalRequest (wr : WithdrawalRequest) : StateTransition Unit
           -- the parallel `balances` at it goes through `sszGetIdx`, so a broken
           -- validators/balances length parity rejects with `outOfBounds` rather than
           -- silently reading a default balance.
-          let balance ← sszGetIdx (sszGet state balances) index
+          let balance ← sszGetIdx state.balances index
           let sufficientEff := validator.effectiveBalance ≥ Const.minActivationBalance
           let excessThreshold ← Const.minActivationBalance + pending
           let excess := balance > excessThreshold
@@ -393,7 +406,8 @@ forkdef isValidSwitchToCompoundingRequest (state : State) (req : ConsolidationRe
   else match validatorIndexByPubkey? state req.sourcePubkey with
     | none => false
     | some si =>
-      let validator := sszGet state validators[si]!
+      -- `si : Fin state.validators.size` carries the registry bound from the scan.
+      let validator := state.validators[si]
       if !(vecSliceEq validator.withdrawalCredentials 12 req.sourceAddress 0 20) then false
       else if !hasEth1WithdrawalCredential validator then false
       else if !isActiveValidator validator (currentEpochOf state) then false
@@ -408,22 +422,22 @@ forkdef processConsolidationRequest (req : ConsolidationRequest) : StateTransiti
     match validatorIndexByPubkey? state req.sourcePubkey with
     | some si =>
       -- `source_index = ValidatorIndex(validator_pubkeys.index(…))`: the checked cast.
-      let sourceIndex ← CLUint64.ofNat? si
+      let sourceIndex ← CLUint64.ofNat? si.val
       switchToCompoundingValidator sourceIndex
     | none    => pure ()
   -- Request-level gates: distinct source/target, queue room, churn capacity.
   else if req.sourcePubkey == req.targetPubkey then pure ()
-  else if (sszGet state pendingConsolidations).size == Const.pendingConsolidationsLimit then pure ()
+  else if state.pendingConsolidations.size == Const.pendingConsolidationsLimit then pure ()
   else if (← liftErr (getConsolidationChurnLimit state)) ≤ Const.minActivationBalance then pure ()
   else
     match validatorIndexByPubkey? state req.sourcePubkey, validatorIndexByPubkey? state req.targetPubkey with
     | some srcN, some tgtN =>
       -- The two checked `ValidatorIndex(…)` casts, then the two registry reads, in the
       -- pyspec's order (`fulu/minimal.py:6392-6395`).
-      let sourceIndex ← CLUint64.ofNat? srcN
-      let targetIndex ← CLUint64.ofNat? tgtN
-      let src ← sszGetIdx (sszGet state validators) sourceIndex
-      let tgt ← sszGetIdx (sszGet state validators) targetIndex
+      let sourceIndex ← CLUint64.ofNat? srcN.val
+      let targetIndex ← CLUint64.ofNat? tgtN.val
+      let src ← sszGetIdx state.validators sourceIndex
+      let tgt ← sszGetIdx state.validators targetIndex
       let correctCred := hasExecutionWithdrawalCredential src
       let correctSource := vecSliceEq src.withdrawalCredentials 12 req.sourceAddress 0 20
       -- Validity ladder: source execution credential + matching source, target

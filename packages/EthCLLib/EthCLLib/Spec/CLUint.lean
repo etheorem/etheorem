@@ -253,6 +253,28 @@ values is in range. -/
   if b.val == 0 then .error (ArithFault.zeroDivisor "%" 64 a.toPlainNat)
   else .ok ⟨a.val % b.val⟩
 
+/-- Checked modulo that also returns the remainder's bound. It raises exactly where
+`a % b` raises, with the same fault, and otherwise returns the plain remainder as a
+`Fin b.toPlainNat`. A ring-buffer read (`slashings[epoch % EPOCHS_PER_SLASHINGS_VECTOR]`)
+indexes its vector through the `Fin`, so the read carries its bound. `modFin_val` states
+that the remainder is the one `mod` computes. -/
+@[inline] def modFin (a b : CLUint64) : Checked (Fin b.toPlainNat) :=
+  if h : b.val = 0 then .error (ArithFault.zeroDivisor "%" 64 a.toPlainNat)
+  else
+    -- `b.val ≠ 0` gives `0 < b.toPlainNat`, the bound `Nat.mod_lt` needs.
+    have hPos : 0 < b.toPlainNat := by
+      simp only [toPlainNat]
+      exact Nat.pos_of_ne_zero (fun hz => h (UInt64.toNat_inj.mp (by simpa using hz)))
+    .ok ⟨a.toPlainNat % b.toPlainNat, Nat.mod_lt _ hPos⟩
+
+/-- `modFin` computes `mod`'s remainder and raises where `mod` raises. -/
+theorem modFin_val (a b : CLUint64) :
+    (Fin.val <$> a.modFin b) = (toPlainNat <$> a.mod b) := by
+  unfold modFin mod
+  by_cases h : b.val = 0
+  · simp [h]; rfl
+  · simp [h, toPlainNat]; rfl
+
 /-! ## The mixed route: a plain `int` operand on either side
 
 The pyspec computes on the original operands and tests the result

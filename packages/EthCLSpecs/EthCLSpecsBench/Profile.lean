@@ -33,7 +33,7 @@ columns and `just sizzlean-bench-diff` compares either one.
 | `deserialize` | wire bytes → container value, per type |
 | `serialize` | container value → wire bytes, per type |
 | `htr` | merkleization of a container value, per type |
-| `FastBox` | the cached path the pyspec driver actually takes |
+| `FastBox` | SizzLean's cached box, the first root of a fresh tree, against the plain `htr` row |
 | `stateTransition` | the end-to-end workload the hints must not slow |
 | `ForkInterface` | the same work through the driver's preset-generic seam |
 
@@ -91,7 +91,7 @@ dead-code elimination. -/
 
 /-- Sink a root held as the spec's `Root` vector. -/
 @[inline] private def sinkRoot (sink : IO.Ref Nat) (r : Vector UInt8 32) : IO Unit :=
-  sink.modify (· + (vget r 0).toNat)
+  sink.modify (· + (vget r 0 (by decide)).toNat)
 
 /-- Time `perTypeCount` `htr` calls over an array of distinct values
 of one container type, and report them as one row. -/
@@ -100,7 +100,7 @@ private def rowHtr {T : Type} [SSZRepr T] (label : String) (iterations : Nat)
   runBench s!"htr {label} ×{values.size}" iterations do
     let mut acc : Nat := 0
     for v in values do
-      acc := acc + (vget (htr v) 0).toNat
+      acc := acc + (vget (htr v) 0 (by decide)).toNat
     sink.modify (· + acc)
 
 /-- Time `perTypeCount` `serialize` calls over distinct values of one
@@ -265,7 +265,7 @@ def runAll (preBytes : ByteArray) (blockBuffers : Array ByteArray) : IO Unit := 
   runBench s!"htr SignedBeaconBlock ×{blocks.size}" 50 do
     let mut acc : Nat := 0
     for sb in blocks do
-      acc := acc + (vget (htr sb) 0).toNat
+      acc := acc + (vget (htr sb) 0 (by decide)).toNat
     sink.modify (· + acc)
 
   /- ## The end-to-end workload, through the driver's own seam.
