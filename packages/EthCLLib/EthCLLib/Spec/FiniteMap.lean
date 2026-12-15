@@ -46,12 +46,13 @@ instance instOrdProdLex {α β : Type} [Ord α] [Ord β] : Ord (α × β) := lex
 /-- Lexicographic `Ord` on a fixed-length byte vector, so a `Root`- or
 `Checkpoint`-keyed map satisfies `MapKind`'s `[Ord K]`. It sits here beside
 `instHashableVector` for the same reason: `Vector UInt8 n` is a SizzLean type
-naming no spec concept, so no fork owns it. -/
+naming no spec concept, so no fork owns it. The loop binds `h : i ∈ [0:n]`, and
+`h.upper : i < n` bounds both reads. -/
 instance instOrdVectorUInt8 {n : Nat} : Ord (Vector UInt8 n) where
   compare a b := Id.run do
-    for i in [0:n] do
-      let x := a.toArray[i]!
-      let y := b.toArray[i]!
+    for h : i in [0:n] do
+      let x := a[i]'h.upper
+      let y := b[i]'h.upper
       if x < y then return .lt
       if x > y then return .gt
     return .eq
@@ -131,11 +132,11 @@ private theorem vectorUInt8CompareGo_eq_listCompareLex {n : Nat}
       · simp [Ordering.then]
         exact ih (i + 1) (Nat.succ_le_of_lt hlt) (by omega)
 
-/-- One step of the early-return `forIn` that `instOrdVectorUInt8` runs. -/
-private def vectorUInt8CompareStep {n : Nat} (a b : Vector UInt8 n) (i : Nat) :
+/-- One step of the early-return `forIn'` that `instOrdVectorUInt8` runs. -/
+private def vectorUInt8CompareStep {n : Nat} (a b : Vector UInt8 n) (i : Nat) (h : i < n) :
     Id (ForInStep (Option Ordering × Unit)) :=
-  let x := a.toArray[i]!
-  let y := b.toArray[i]!
+  let x := a[i]
+  let y := b[i]
   if x < y then
     pure (ForInStep.done (some .lt, ()))
   else if x > y then
@@ -143,13 +144,19 @@ private def vectorUInt8CompareStep {n : Nat} (a b : Vector UInt8 n) (i : Nat) :
   else
     pure (ForInStep.yield (none, ()))
 
+/-- A position in the loop's index list `[i, n)` is below `n`. -/
+private theorem lt_of_mem_range'_sub {n i j : Nat} (hj : j ∈ List.range' i (n - i) 1) :
+    j < n := by
+  rw [List.mem_range'_1] at hj
+  omega
+
 /-- The `instOrdVectorUInt8` loop, starting at index `i`. -/
 private def vectorUInt8CompareForIn {n : Nat} (a b : Vector UInt8 n) (i : Nat) :
     Ordering :=
   Id.run (
-    forIn (List.range' i (n - i) 1)
+    forIn' (List.range' i (n - i) 1)
       ((none : Option Ordering), ())
-      (fun j _ => vectorUInt8CompareStep a b j)
+      (fun j hj _ => vectorUInt8CompareStep a b j (lt_of_mem_range'_sub hj))
     >>= fun r =>
       match r.fst with
       | none => pure Ordering.eq
@@ -159,7 +166,7 @@ private theorem instOrdVectorUInt8_compare_eq_forIn_zero {n : Nat}
     (a b : Vector UInt8 n) :
     compare a b = vectorUInt8CompareForIn a b 0 := by
   simp only [compare, vectorUInt8CompareForIn]
-  simp [Range.forIn_eq_forIn_range', Range.size, vectorUInt8CompareStep]
+  simp [Range.size, vectorUInt8CompareStep]
   split <;> simp_all
 
 private theorem vectorUInt8CompareForIn_eq_ite {n : Nat} (a b : Vector UInt8 n)
@@ -172,11 +179,9 @@ private theorem vectorUInt8CompareForIn_eq_ite {n : Nat} (a b : Vector UInt8 n)
       List.range' i (n - i) 1 = i :: List.range' (i + 1) k 1 := by
     rw [hdiff, List.range'_succ]
   unfold vectorUInt8CompareForIn
-  rw [hrange, List.forIn_cons]
-  have hsz : i < a.toArray.size := by simp [hlt]
-  have hszb : i < b.toArray.size := by simp [hlt]
-  simp only [vectorUInt8CompareStep, getElem!_pos (c := a.toArray) i hsz,
-    getElem!_pos (c := b.toArray) i hszb, Vector.getElem_toArray]
+  -- `rw` cannot move the list: the loop body's bound proof mentions it. `simp` can,
+  -- through the `@[congr]` lemma `List.forIn'_congr`, which re-types that proof.
+  simp only [hrange, List.forIn'_cons, vectorUInt8CompareStep]
   split
   · simp
   · split
@@ -189,7 +194,7 @@ private theorem vectorUInt8CompareForIn_eq_eq {n : Nat} (a b : Vector UInt8 n)
     vectorUInt8CompareForIn a b i = Ordering.eq := by
   have hlen : n - i = 0 := Nat.sub_eq_zero_of_le hle
   unfold vectorUInt8CompareForIn
-  simp [hlen, List.forIn_nil]
+  simp [hlen]
 
 private theorem vectorUInt8CompareForIn_eq_compareGo {n : Nat}
     (a b : Vector UInt8 n) :
