@@ -100,26 +100,43 @@ package LeanHazmatSha256 where
   moreLeancArgs := #["-march=native"]
 
 -- C optimisation flags for the SHA-256 shims. `-O3` enables full
--- optimisation (default `cc` is `-O0`); `-march=native` lets the
--- compiler emit SHA-NI / AVX2 intrinsics matching the build host.
--- Per Lake's `buildO` contract (Lake/Build/Common.lean): only
--- `traceArgs` join the dependency-trace hash, `weakArgs` do not, so
--- these portable flags go in the `traceArgs` position and a flag
--- change rebuilds. The discovered `-I` paths (`cShimIncludeArgs`:
--- the Lean headers plus `pkg-config --cflags libcrypto`, so the shims
--- find `<openssl/evp.h>` on macOS Homebrew / Nix) stay in the untraced
+-- optimisation (default `cc` is `-O0`). Per Lake's `buildO` contract
+-- (Lake/Build/Common.lean): only `traceArgs` join the dependency-trace
+-- hash, `weakArgs` do not, so these portable flags go in the
+-- `traceArgs` position and a flag change rebuilds. The discovered `-I`
+-- paths (`cShimIncludeArgs`: the Lean headers plus
+-- `pkg-config --cflags libcrypto`, so the shims find
+-- `<openssl/evp.h>` on macOS Homebrew / Nix) stay in the untraced
 -- `weakArgs` position; they vary by system without changing what the
 -- code means.
 --
--- On x86_64, `-mno-avx512fp16` follows `-march=native`. On a host with
--- AVX512-FP16 (Sapphire Rapids and later), GCC then sets
--- `FLT_EVAL_METHOD = 16`, and `lean.h` refuses any value other than `0`.
--- The flag removes only the half-precision vector ops, which the shims do
--- not use. `leanc` (the toolchain's clang) keeps `FLT_EVAL_METHOD = 0`
--- under `-march=native`, so `moreLeancArgs` needs no such flag.
+-- On x86_64 the ISA target is pinned to `-march=x86-64-v3` rather
+-- than the build host's: an ISA-derived target that includes
+-- AVX512-FP16 (Sapphire Rapids and later, and hosts with AVX10.1-512)
+-- makes GCC set `FLT_EVAL_METHOD = 16`, and `lean.h` refuses any
+-- value other than `0`. `-march=native` plus `-mno-avx512fp16` used
+-- to pin that back, but GCC 15 (the ubuntu-26.04 runner image) no
+-- longer honours `-mno-avx512fp16` (or `-mno-evex512`) where
+-- AVX10.1-512 is available, so `FLT_EVAL_METHOD` stayed nonzero and
+-- the CI `pyspec` job broke. x86-64-v3 carries AVX2 / FMA / BMI2
+-- (everything the portable shim C code can be auto-vectorised with)
+-- and no half-precision vector ISA, so `FLT_EVAL_METHOD = 0` holds on
+-- every host and compiler generation by construction. The clang-only
+-- `-ffp-eval-method=standard` is not an alternative: the shims
+-- compile with the system `cc`, which is GCC on Linux, and GCC has no
+-- such flag. The ISA-L `sha256_mb` lanes are nasm assembly with
+-- runtime CPUID dispatch, so the SHA-NI multibuffer path is
+-- unaffected by the pin. On other platforms `-march=native` stays:
+-- aarch64 never enables half-precision evaluation, so
+-- `FLT_EVAL_METHOD` is `0` there regardless. `leanc` (the toolchain's
+-- clang) keeps `FLT_EVAL_METHOD = 0` under `-march=native`, so
+-- `moreLeancArgs` needs no such pin.
 def cShimTraceFlags : Array String :=
-  #["-fPIC", "-O3", "-march=native"] ++
-    (if System.Platform.target.startsWith "x86_64" then #["-mno-avx512fp16"] else #[])
+  #["-fPIC", "-O3"] ++
+    (if System.Platform.target.startsWith "x86_64" then
+       #["-march=x86-64-v3"]
+     else
+       #["-march=native"])
 
 def cShimIncludeArgs (leanInclude : FilePath) : Array String :=
   #["-I", leanInclude.toString] ++ (unsafe opensslCFlags)
