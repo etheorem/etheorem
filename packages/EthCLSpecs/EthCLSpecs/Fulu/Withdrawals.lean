@@ -23,9 +23,9 @@ state_section
 /-! ## Withdrawal predicates -/
 
 /-- The 20-byte execution address held in a validator's withdrawal credentials
-(`withdrawal_credentials[12:]`). -/
+(`withdrawal_credentials[12:]`). `i : Fin 20` gives `12 + i < 32`, the read's bound. -/
 def addressOf (v : Validator) : ExecutionAddress :=
-  Vector.ofFn (fun i : Fin 20 => vget v.withdrawalCredentials (12 + i.val))
+  Vector.ofFn (fun i : Fin 20 => v.withdrawalCredentials[12 + i.val]'(by omega))
 
 /-- `is_fully_withdrawable_validator`. -/
 forkdef isFullyWithdrawable (v : Validator) (balance : Gwei) (epoch : Epoch) : Bool :=

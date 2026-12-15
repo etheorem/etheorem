@@ -135,7 +135,11 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
   initiateValidatorExit i
   let state ← get
   let validator ← sszGetIdx state.validators i
-  let slashIdx ← epoch % Const.epochsPerSlashingsVectorC
+  -- The ring index is the same checked modulo through `CLUint64.modFin`, which raises
+  -- where `%` raises and returns the remainder as a `Fin` below
+  -- `EPOCHS_PER_SLASHINGS_VECTOR`, the length of `state.slashings`. The read carries that
+  -- bound, and the write takes the same position (`SPEC_ARITHMETIC.md` §4.5).
+  let slashIdx ← CLUint64.modFin epoch Const.epochsPerSlashingsVectorC
 
   -- Mark slashed, extend withdrawability, record the effective balance in the
   -- slashings ring buffer, and apply the slashing penalty. The withdrawability
@@ -149,9 +153,12 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
     { validator with
         slashed := true,
         withdrawableEpoch := withdrawable }
-  let ringTotal ← vget state.slashings slashIdx.toPlainNat + validator.effectiveBalance
+  -- The divisor view's plain value is the vector length (`ofNatLT_toPlainNat`).
+  have hSlot : slashIdx.val < Const.epochsPerSlashingsVector := by
+    simpa [Const.epochsPerSlashingsVectorC, CLUint64.ofNatLT_toPlainNat] using slashIdx.isLt
+  let ringTotal ← state.slashings[slashIdx.val] + validator.effectiveBalance
   let state := { state with
-    slashings := state.slashings.set! slashIdx.toPlainNat ringTotal }
+    slashings := state.slashings.set! slashIdx.val ringTotal }
   let slashingPenalty ← validator.effectiveBalance / Const.minSlashingPenaltyQuotientElectra
   let state ← decreaseBalance state i slashingPenalty
   set state
@@ -166,11 +173,13 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
 
   -- [New in Gloas:EIP7732] Void the pending builder payments for blocks the slashed
   -- validator proposed. `default` is the all-zero `BuilderPendingPayment.empty()`.
+  -- `h : paymentIndex ∈ [0:2 * SLOTS_PER_EPOCH]` bounds the ring read below, the
+  -- `builderPendingPayments` window's own length.
   let empty : BuilderPendingPayment := default
   modifyState fun state => Id.run do
     let mut state := state
-    for paymentIndex in [0:2 * Const.slotsPerEpoch] do
-      if (vget state.builderPendingPayments paymentIndex).proposerIndex == i then
+    for h : paymentIndex in [0:2 * Const.slotsPerEpoch] do
+      if (state.builderPendingPayments[paymentIndex]'h.upper).proposerIndex == i then
         state := { state with
           builderPendingPayments := state.builderPendingPayments.set! paymentIndex empty }
     return state
@@ -218,7 +227,7 @@ This overrides the Fulu loop. An empty active set rejects on the selection's
 `assert total > 0`, the assert class, where Fulu raises `ZeroDivisionError`. The inherited
 `getNextSyncCommittee` below late-binds its index draw to this Gloas copy. -/
 forkdef getNextSyncCommitteeIndices (state : State) :
-    Except StateTransitionError (Array ValidatorIndex) := do
+    Except StateTransitionError (Vector ValidatorIndex Const.syncCommitteeSize) := do
   let epoch ← currentEpochOf state + 1
   let seed ← getSeed state epoch Const.domainSyncCommittee
   let active ← getActiveValidatorIndices state epoch
@@ -286,10 +295,11 @@ forkdef processPendingDeposits : StateTransition Unit := do
       match validatorIndexByPubkey? state deposit.pubkey with
       | some vi =>
         -- `state.validators[ValidatorIndex(validator_pubkeys.index(deposit.pubkey))]`: the
-        -- read is in range, because `findIdx?` returned `vi`. The cast is omitted and cannot
-        -- raise. Gloas's registry is a `ProgressiveList` with no SSZ cap, but a Lean array of
-        -- 8-byte entries holds fewer than `2^61` of them, so the position is below `2^64`.
-        let validator := state.validators[vi]!
+        -- read carries its bound, because `vi : Fin state.validators.size` came from the scan.
+        -- The cast is omitted and cannot raise. Gloas's registry is a `ProgressiveList` with
+        -- no SSZ cap, but a Lean array of 8-byte entries holds fewer than `2^61` of them, so
+        -- the position is below `2^64`.
+        let validator := state.validators[vi]
         (decide (validator.exitEpoch < Const.farFutureEpoch),
           decide (validator.withdrawableEpoch < nextEpoch))
       | none => (false, false)
@@ -380,9 +390,14 @@ forkdef processBuilderPendingPayments : StateTransition Unit := do
   let quorum ← liftErr (getBuilderPaymentQuorumThreshold state)
 
   -- Queue the withdrawal of every previous-epoch payment whose weight clears the quorum.
+  -- `List.finRange SLOTS_PER_EPOCH`: the loop's positions as `Fin`, each carrying its own
+  -- bound, so the window read is proof-carrying with no default.
   let payments := state.builderPendingPayments
-  for i in [0:Const.slotsPerEpoch] do
-    let p := vget payments i
+  for k in List.finRange Const.slotsPerEpoch do
+    let p := payments[k.val]'(by
+      have hPos := k.isLt
+      have hSpe := Const.slotsPerEpochPos
+      omega)
     if p.weight ≥ quorum then
       appendState builderPendingWithdrawals p.withdrawal
 
@@ -391,8 +406,9 @@ forkdef processBuilderPendingPayments : StateTransition Unit := do
   modifyState fun state =>
     { state with
         builderPendingPayments :=
+          -- The window holds `2 * SLOTS_PER_EPOCH` payments: one epoch kept, one shifted.
           shiftWindow state.builderPendingPayments Const.slotsPerEpoch Const.slotsPerEpoch
-            (fun _ => empty) }
+            (fun _ => empty) (by omega) }
 
 /-- `compute_ptc` (EIP-7732, `gloas/beacon-chain.md:1266-1282`): the payload-timeliness committee for
 `slot`, with possible duplicates. Concatenate every beacon committee for the slot in
@@ -422,7 +438,9 @@ forkdef computePtc (state : State) (slot : Slot) :
       pure (acc ++ committee))
     (#[] : Array ValidatorIndex)
   let sel ← computeBalanceWeightedSelection state indices seed Const.ptcSize false
-  return Vector.ofFn (fun i : Fin Const.ptcSize => sel[i.val]!)
+  -- The selection is a `Vector ValidatorIndex PTC_SIZE` (`computeBalanceWeightedSelection`'s
+  -- refined return), so the `Fin PTC_SIZE` positions read with their own bound.
+  return Vector.ofFn (fun i : Fin Const.ptcSize => sel[i.val]'i.isLt)
 
 /-- `process_ptc_window` (EIP-7732, `gloas/beacon-chain.md:1737-1748`): shift the cached PTC window down
 by `SLOTS_PER_EPOCH` and recompute the last epoch's per-slot PTCs from the snapshot
@@ -444,19 +462,26 @@ forkdef processPtcWindow : StateTransition Unit := do
   -- range end, where `Slot(slot)` cannot fault. Lean forms each slot as the checked
   -- `start_slot + i`. That add cannot fault either, since `i < SLOTS_PER_EPOCH` keeps it below
   -- the range end just bound.
-  let fresh : Array (Vector ValidatorIndex Const.ptcSize) ← liftErr
-    ((Array.range Const.slotsPerEpoch).mapM (fun i => do
+  -- `Vector.mapM` runs the same calls in the same order, and its result holds
+  -- `SLOTS_PER_EPOCH` committees in its type, the bound of the refill read below.
+  let fresh : Vector (Vector ValidatorIndex Const.ptcSize) Const.slotsPerEpoch ← liftErr
+    ((Vector.range Const.slotsPerEpoch).mapM (fun i => do
       let slot ← startSlot + i
       computePtc state slot))
 
   modifyState fun state =>
     { state with
         ptcWindow :=
-          -- `keep` is the window minus the shifted-out epoch:
-          -- `(MIN_SEED_LOOKAHEAD + 1) * SLOTS_PER_EPOCH`.
+          -- The window holds `(MIN_SEED_LOOKAHEAD + 2) * SLOTS_PER_EPOCH` slots. `keep` is
+          -- the window minus the shifted-out epoch, `(MIN_SEED_LOOKAHEAD + 1) *
+          -- SLOTS_PER_EPOCH`, so the refill offset `k` runs below one epoch and the kept
+          -- prefix read forward by one epoch fits. `Nat.add_mul` splits each product for
+          -- `omega`.
           shiftWindow state.ptcWindow Const.slotsPerEpoch
             ((Const.minSeedLookahead.toPlainNat + 1) * Const.slotsPerEpoch)
-            (fun k => fresh[k]!) }
+            (fun k => fresh[k.val]'(Nat.lt_of_lt_of_eq k.isLt (by
+              rw [Nat.add_mul, Nat.add_mul]; omega)))
+            (by rw [Nat.add_mul, Nat.add_mul]; omega) }
 
 end
 

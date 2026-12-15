@@ -1,5 +1,8 @@
 # Proof-coverage baseline. Rewrite with `just proof-coverage-update`.
 # Every line is a claim `just proof-coverage-check` enforces exactly.
+tier1 EthCLSpecs.Fulu.computeProposerIndices
+tier1 EthCLSpecs.Fulu.computeShuffledPermutation
+tier1 EthCLSpecs.Fulu.getBeaconProposerIndices
 tier1 EthCLSpecs.Gloas.computeEpochAtSlot
 tier1 EthCLSpecs.Gloas.computePtc
 tier1 EthCLSpecs.Gloas.computeSlotAtTimeMs
@@ -34,6 +37,7 @@ tier1 EthCLSpecs.Heze.verifyExecutionPayloadEnvelope
 tier2 EthCLSpecs.Fulu.decreaseBalance
 tier2 EthCLSpecs.Fulu.increaseBalance
 tier2 EthCLSpecs.Fulu.modBalance
+tier2 EthCLSpecs.Fulu.validatorIndexByPubkey?
 tier2 EthCLSpecs.Gloas.canBuilderCoverBid
 tier2 EthCLSpecs.Gloas.convertBuilderIndexToValidatorIndex
 tier2 EthCLSpecs.Gloas.initializePtcWindow

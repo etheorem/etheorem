@@ -161,14 +161,16 @@ The `slashings` ring store and the penalty / reward chain are the checked
 `PROPOSER_WEIGHT // WEIGHT_DENOMINATOR`, each step a checked `Gwei` operation
 bound where the pyspec forms it. The withdrawability extension is the pyspec's
 `max(validator.withdrawable_epoch, epoch + EPOCHS_PER_SLASHINGS_VECTOR)` checked `Epoch`
-add, so it binds before the store; the ring index is the same checked modulo feeding the
-underlying-value projection the read and write cite (`SPEC_ARITHMETIC.md` §4.5). -/
+add, so it binds before the store. The ring index is the same checked modulo through
+`CLUint64.modFin`, which raises where `%` raises and returns the remainder as a `Fin` below
+`EPOCHS_PER_SLASHINGS_VECTOR`, the length of `state.slashings`. The read carries that bound,
+and the write takes the same position (`SPEC_ARITHMETIC.md` §4.5). -/
 forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
   let epoch := computeEpochAtSlot ((← get).slot)
   initiateValidatorExit i
   let state ← get
   let validator ← sszGetIdx state.validators i
-  let slashIdx ← epoch % Const.epochsPerSlashingsVectorC
+  let slashIdx ← CLUint64.modFin epoch Const.epochsPerSlashingsVectorC
 
   -- Mark slashed, extend withdrawability, record the effective balance in the
   -- slashings ring buffer, and apply the slashing penalty.
@@ -178,8 +180,11 @@ forkdef slashValidator (i : ValidatorIndex) : StateTransition Unit := do
     { validator with
         slashed := true,
         withdrawableEpoch := withdrawable }
-  let ringTotal ← vget state.slashings slashIdx.toPlainNat + validator.effectiveBalance
-  let state := { state with slashings := state.slashings.set! slashIdx.toPlainNat ringTotal }
+  -- The divisor view's plain value is the vector length (`ofNatLT_toPlainNat`).
+  have hSlot : slashIdx.val < Const.epochsPerSlashingsVector := by
+    simpa [Const.epochsPerSlashingsVectorC, CLUint64.ofNatLT_toPlainNat] using slashIdx.isLt
+  let ringTotal ← state.slashings[slashIdx.val] + validator.effectiveBalance
+  let state := { state with slashings := state.slashings.set! slashIdx.val ringTotal }
   let slashingPenalty ← validator.effectiveBalance / Const.minSlashingPenaltyQuotientElectra
   let state ← decreaseBalance state i slashingPenalty
   set state

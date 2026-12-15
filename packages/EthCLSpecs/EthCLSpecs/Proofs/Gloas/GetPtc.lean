@@ -4,16 +4,16 @@ import EthCLSpecs.Gloas.EpochProcessing
 /-!
 # `EthCLSpecs.Proofs.Gloas.GetPtc`: the `get_ptc` else-branch offset bound
 
-`EthCLSpecs.Gloas.getPtc` (`Gloas/Operations.lean:568-598`) reads the cached
+`EthCLSpecs.Gloas.getPtc` (`Gloas/Operations.lean:595-665`) reads the cached
 Payload Timeliness Committee for a slot out of the `ptcWindow` ring buffer. Its
 `if`-branch (a slot in the previous epoch) reads through `vmodGet`, already
 proof-carrying and safe by construction. Its `else`-branch computes the offset
-`(epoch - stateEpoch + 1) * spe + slot % spe` through a checked chain. It reads
-`ptcWindow` at the offset's plain value via the total `vget`, so an out-of-range offset
-would not correspond to the intended cached committee. Inside `getPtc` the branch's
-`MIN_SEED_LOOKAHEAD` assert bounds the offset. This file proves the bound from the
-slot relation of each of `getPtc`'s two guarded call sites, with no appeal to that
-assert. The `GLOAS_FORK_EPOCH` assert that opens `getPtc` does not touch the offset.
+`(epoch - stateEpoch + 1) * spe + slot % spe` and reads `ptcWindow` at it with the
+bound the branch's `MIN_SEED_LOOKAHEAD` assert supplies (`assertH`), so an
+out-of-range offset would not correspond to the intended cached committee. This
+file proves the same bound from the slot relation of each of `getPtc`'s two
+guarded call sites, with no appeal to that assert. The `GLOAS_FORK_EPOCH` assert
+that opens `getPtc` does not touch the offset.
 
 `getPtcElseOffset_lt_next_slot` covers the slot-successor guard used by
 `processPayloadAttestation`. `getPtcElseOffset_lt_same_slot` covers the
@@ -26,15 +26,15 @@ index-correctness scope.
 `Slot` add, which raises when `data.slot` is `2 ^ 64 - 1`. So a run that passes
 the guard has the `Nat` equality, and the statement needs no `Checked` value.
 
-`getPtc` computes the offset through a checked chain
-(`diff ← epoch - stateEpoch`, `offset ← diff + 1`, `scaled ← offset *
-SLOTS_PER_EPOCH`, `idx ← scaled + slot % SLOTS_PER_EPOCH`), so the index the
-run passes to `vget` is that chain's plain value. `getPtcElseOffset` names the
-plain value. The chain succeeds exactly when each step lands inside the checked
-range; the bounds below imply that at the real presets (`SLOTS_PER_EPOCH` of 8
-or 32 keeps `3 * SLOTS_PER_EPOCH` far below `2^64`), but the statements here are
-the plain-`Nat` bounds only and do not claim fault-freedom for an arbitrary
-preset whose `SLOTS_PER_EPOCH` approaches `2^63`.
+`getPtcElseOffset` names the else-branch offset's plain value — the same
+quantity the body's proof-carrying read consumes. The body itself keeps the
+pyspec's checked `uint64` chain for that offset, so at a preset whose arithmetic
+overflows it raises exactly where the pyspec raises; the bounds here are the
+read's index-correctness, not that raise set. They imply fault-freedom of the
+offset arithmetic at the real presets (`SLOTS_PER_EPOCH` of 8 or 32 keeps
+`3 * SLOTS_PER_EPOCH` far below `2^64`), but the statements are the plain-`Nat`
+bounds only and do not claim fault-freedom for an arbitrary preset whose
+`SLOTS_PER_EPOCH` approaches `2^63`.
 
 No mathlib needed; every step is a `UInt64`/`Nat` bridging lemma from Lean's
 core `Init.Data.UInt`, the proved-total divisor laws (`divPos_toPlainNat`), plus
@@ -60,8 +60,9 @@ theorem computeEpochAtSlot_toPlainNat [Preset] (slot : Slot) :
 
 /-- Names `getPtc`'s `else`-branch index into `ptcWindow`
 (`Gloas/Operations.lean`'s checked chain `(epoch - stateEpoch + 1) * spe +
-slot % spe`, read back as a `Nat`), so `getPtcElseOffset_lt_next_slot` states
-the bound over one named quantity instead of repeating the arithmetic. -/
+slot % spe`, whose plain value the body's proof-carrying read consumes), so
+`getPtcElseOffset_lt_next_slot` states the bound over one named quantity instead
+of repeating the arithmetic. -/
 def getPtcElseOffset [Preset] (slot curSlot : Slot) : Nat :=
   ((computeEpochAtSlot slot).toPlainNat - (computeEpochAtSlot curSlot).toPlainNat + 1)
     * slotsPerEpoch + slot.toPlainNat % slotsPerEpoch

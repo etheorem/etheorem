@@ -8,6 +8,7 @@ import SizzLean.Hasher.Sha256
 import SizzLean.Hasher.Sha256Spec
 import SizzLean.Hasher.Sha256Equiv
 import SizzLean.Hasher.Sha256Batch
+import SizzLean.Hasher.DigestSize
 import SizzLean.Cache.MerkleTree.HashCons
 import SizzLean.Cache.TreeBacked
 import SizzLean.Cache.Box
@@ -67,6 +68,9 @@ for code that roots a large value many times.
   reduce. The SizzLean-side trust-boundary inventory is recoverable
   via `grep -rEn '^axiom '` over `packages/SizzLean` (the `@[extern]`
   bindings live in `packages/hazmat/LeanHazmatSha256`).
+* `Hasher/DigestSize`: the 32-byte digest length of both shipping
+  instances (`sha256Spec_hash_size`, axiom-free; `sha256_hash_size`,
+  proved through `sha256Hash_eq_spec`).
 * `Cache/TreeBacked` (optional, the cache-only mode): `CachedSSZ`,
   the cached-only one-flavour type, with `CachedSSZ.ofValue` and
   `CachedSSZ.hashTreeRoot`.

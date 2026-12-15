@@ -31,8 +31,20 @@ namespace EthCLLib.Tests.FrameworkUtils
 #guard saturatingSub 3 5 = 0
 #guard saturatingSub 3 3 = 0
 #guard (uint64ToBytes 258).size = 8
-#guard le8 (uint64ToBytes 258) = 258
-#guard le8 (uintToBytes (258 : UInt64)) = 258
+-- `le8` takes the bound `8 ≤ b.size`. `decide` closes it: the kernel reduces the
+-- serializer's fixed 8-byte `Array.ofFn` to its size.
+#guard le8 (uint64ToBytes 258) (by decide) = 258
+#guard le8 (uintToBytes (258 : UInt64)) (by decide) = 258
+
+/-! ## `vecSliceEq`: the withdrawal-address window
+
+The call shape of the Fulu withdrawal-request checks: bytes 12..32 of a 32-byte
+credential against a 20-byte address. The literal offsets let the `decide`
+autoParams close both slice bounds, so the call passes no proof. -/
+#guard vecSliceEq (Vector.ofFn (n := 32) fun i => UInt8.ofNat i.val) 12
+  (Vector.ofFn (n := 20) fun i => UInt8.ofNat (i.val + 12)) 0 20
+#guard !vecSliceEq (Vector.ofFn (n := 32) fun i => UInt8.ofNat i.val) 12
+  (Vector.replicate 20 (0 : UInt8)) 0 20
 
 /-! ## Raw-word helpers: checked overflow and underflow faults
 

@@ -376,7 +376,7 @@ private def pinOnIl (intoSlotMs : CLUint64) (ilSlot : Slot) (txs : Array Transac
   match (getForkchoiceStore (map := treeMap) state anchorBlock,
       getInclusionListCommittee (StoreTransition := Except StoreTransitionError) state 0) with
   | (.ok store0, .ok committee) =>
-    let validatorIndex := vget committee 0
+    let validatorIndex := vget committee 0 (by decide)
     let signed := pinSIL validatorIndex ilSlot anchorRoot txs
     -- The store clock is the checked sum `genesis_time_ms + into_slot_ms`; it fits here.
     match (store0.genesisTimeMs + intoSlotMs : Checked CLUint64) with
